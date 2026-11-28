@@ -43,6 +43,7 @@
 #include <malloc/malloc.h>
 
 #include "Cafe/CafeSystem.h"
+#include "Cafe/HW/MMU/MMU.h"
 #include "Cafe/OS/libs/nn_ac/nn_ac_reachability.h"
 #include "Cafe/Filesystem/FST/KeyCache.h"
 #include "Cafe/HW/Latte/Core/Latte.h"
@@ -4063,6 +4064,17 @@ bool cemu_bridge_is_title_running(void) {
     if (g_titleRunning.load() && CafeSystem::IsTitleSwitchInProgress())
         return true;
     return g_titleRunning.load() && CafeSystem::IsTitleRunning() && !IOSSystemImplementation_TitleExited(nullptr);
+}
+
+bool cemu_bridge_read_guest_memory(uint32_t address, uint8_t* out, uint32_t length) {
+    if (!out || length == 0 || length > 4096)
+        return false;
+    if (!cemu_bridge_is_title_running() || memory_base == nullptr)
+        return false;
+    if (!memory_isAddressRangeAccessible(address, length))
+        return false;
+    memcpy(out, memory_base + address, length);
+    return true;
 }
 
 bool IOSBridge_RecreateRenderSurface() {

@@ -56,9 +56,14 @@ struct CremaPad: View {
     @AppStorage(ControllerLayoutSettings.hapticsKey) private var haptics = ControllerLayoutSettings.defaultHaptics
     @AppStorage(ControllerLayoutSettings.deadzoneKey) private var deadzone = ControllerLayoutSettings.defaultDeadzone
     @AppStorage(CremaTouchModes.floatingStickKey) private var floatingStick = CremaTouchModes.defaultFloatingStick
-    @AppStorage(CremaTouchModes.swipeCameraKey) private var swipeCamera = CremaTouchModes.defaultSwipeCamera
+    @AppStorage(CremaTouchModes.rightModeKey) private var rightMode = CremaTouchModes.defaultRightMode
     @AppStorage(CremaTouchModes.swipeSpeedKey) private var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
+    @AppStorage(CremaTouchModes.invertXKey) private var invertX = CremaTouchModes.defaultInvertX
+    @AppStorage(CremaTouchModes.invertYKey) private var invertY = CremaTouchModes.defaultInvertY
     @AppStorage(CremaTouchModes.doubleTapCenterKey) private var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
+    @AppStorage(CremaTouchModes.tapConfirmKey) private var tapConfirm = CremaTouchModes.defaultTapConfirm
+    @AppStorage(CremaTouchModes.combosKey) private var combos = CremaTouchModes.defaultCombos
+    @AppStorage(CremaTouchModes.contextKey) private var context = CremaTouchModes.defaultContext
 
     var body: some View {
         CremaRepresentable(
@@ -67,8 +72,10 @@ struct CremaPad: View {
                 shoulderOffset: ControllerLayoutSettings.effectiveShoulderOffset(shoulderOffset),
                 deadzone: deadzone,
                 elements: CremaElementOverrides(json: elementsJSON) ?? CremaElementOverrides(),
-                touch: CremaTouchOptions(floatingStick: floatingStick, swipeCamera: swipeCamera,
-                                         swipeSpeed: swipeSpeed, doubleTapCenter: doubleTapCenter)),
+                touch: CremaTouchModes.options(floatingStick: floatingStick, rightMode: rightMode,
+                                               swipeSpeed: swipeSpeed, invertX: invertX, invertY: invertY,
+                                               doubleTapCenter: doubleTapCenter, tapConfirm: tapConfirm,
+                                               combos: combos, context: context)),
             opacity: opacity, haptics: haptics, enabled: enabled, topInset: topInset,
             touchscreenFrame: screens.gamepad,
             editing: editing, selection: selection, elementsJSON: $elementsJSON)

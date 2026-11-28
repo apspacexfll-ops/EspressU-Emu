@@ -21,9 +21,16 @@ struct CremaLayoutPanel: View {
     @AppStorage(ControllerLayoutSettings.autoHideWithControllerKey) private var autoHide = ControllerLayoutSettings.defaultAutoHideWithController
     @AppStorage(ControllerLayoutSettings.deadzoneKey) private var deadzone = ControllerLayoutSettings.defaultDeadzone
     @AppStorage(CremaTouchModes.floatingStickKey) private var floatingStick = CremaTouchModes.defaultFloatingStick
-    @AppStorage(CremaTouchModes.swipeCameraKey) private var swipeCamera = CremaTouchModes.defaultSwipeCamera
+    @AppStorage(CremaTouchModes.rightModeKey) private var rightMode = CremaTouchModes.defaultRightMode
     @AppStorage(CremaTouchModes.swipeSpeedKey) private var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
+    @AppStorage(CremaTouchModes.invertXKey) private var invertX = CremaTouchModes.defaultInvertX
+    @AppStorage(CremaTouchModes.invertYKey) private var invertY = CremaTouchModes.defaultInvertY
     @AppStorage(CremaTouchModes.doubleTapCenterKey) private var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
+    @AppStorage(CremaTouchModes.tapConfirmKey) private var tapConfirm = CremaTouchModes.defaultTapConfirm
+    @AppStorage(CremaTouchModes.combosKey) private var combos = CremaTouchModes.defaultCombos
+    @AppStorage(CremaTouchModes.contextKey) private var context = CremaTouchModes.defaultContext
+    /// Only one group is open at a time, so the panel stays short.
+    @State private var openSection: String?
 
     var body: some View {
         LayoutPanelCard(rows: { rows }, footer: {
@@ -34,9 +41,39 @@ struct CremaLayoutPanel: View {
         })
     }
 
-    @ViewBuilder private var rows: some View {
-        PanelCaption(text: loc("Tap a stick to click it. Slide across buttons to press them one after another. These settings apply to every game."))
+    private func header(_ id: String, _ title: String, _ icon: String) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) { openSection = (openSection == id) ? nil : id }
+        } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                Spacer(minLength: 8)
+                Image(systemName: openSection == id ? "chevron.down" : "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundColor(.white.opacity(0.6))
+            }
+            .panelRowStyle()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
 
+    private func picker<T: Hashable>(_ title: String, selection: Binding<String>, options: [(T, String, String)]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(.white)
+            Picker(title, selection: selection) {
+                ForEach(options.indices, id: \.self) { Text(options[$0].1).tag(options[$0].2) }
+            }
+            .pickerStyle(.segmented)
+        }
+        .panelRowStyle()
+    }
+
+    @ViewBuilder private var rows: some View {
         Button(action: onEditElements) {
             HStack {
                 Label("Edit individual controls", systemImage: "hand.draw")
@@ -52,51 +89,76 @@ struct CremaLayoutPanel: View {
         }
         .buttonStyle(.plain)
 
-        PanelSliderRow(loc("Control size"), leadingIcon: "minus.magnifyingglass", trailingIcon: "plus.magnifyingglass",
-                       value: $scale,
-                       range: ControllerLayoutSettings.minScale...ControllerLayoutSettings.maxScale)
+        header("layout", loc("Size and position"), "arrow.up.left.and.arrow.down.right")
+        if openSection == "layout" {
+            PanelSliderRow(loc("Control size"), leadingIcon: "minus.magnifyingglass", trailingIcon: "plus.magnifyingglass",
+                           value: $scale,
+                           range: ControllerLayoutSettings.minScale...ControllerLayoutSettings.maxScale)
 
-        PanelSliderRow("Opacity", leadingIcon: "circle.lefthalf.filled", trailingIcon: "circle.fill",
-                       value: $opacity, range: 0.2...1.0)
+            PanelSliderRow("Opacity", leadingIcon: "circle.lefthalf.filled", trailingIcon: "circle.fill",
+                           value: $opacity, range: 0.2...1.0)
 
-        PanelSliderRow(loc("Spacing between the two sides"),
-                       leadingIcon: "arrow.right.and.line.vertical.and.arrow.left",
-                       trailingIcon: "arrow.left.and.line.vertical.and.arrow.right",
-                       value: $stickSpacing,
-                       range: ControllerLayoutSettings.minStickSpacing...ControllerLayoutSettings.maxStickSpacing,
-                       step: ControllerLayoutSettings.stickSpacingStep,
-                       spokenValue: ControllerLayoutSettings.stickSpacingLabel(stickSpacing))
+            PanelSliderRow(loc("Spacing between the two sides"),
+                           leadingIcon: "arrow.right.and.line.vertical.and.arrow.left",
+                           trailingIcon: "arrow.left.and.line.vertical.and.arrow.right",
+                           value: $stickSpacing,
+                           range: ControllerLayoutSettings.minStickSpacing...ControllerLayoutSettings.maxStickSpacing,
+                           step: ControllerLayoutSettings.stickSpacingStep,
+                           spokenValue: ControllerLayoutSettings.stickSpacingLabel(stickSpacing))
 
-        if ControllerLayoutSettings.supportsShoulderOffset {
-            PanelSliderRow(loc("Shoulder button height"), title: loc("L/R"), leadingIcon: "arrow.up.and.down",
-                           value: $shoulderOffset,
-                           range: ControllerLayoutSettings.minShoulderOffset...ControllerLayoutSettings.maxShoulderOffset,
-                           step: ControllerLayoutSettings.shoulderOffsetStep,
-                           spokenValue: ControllerLayoutSettings.shoulderOffsetLabel(shoulderOffset))
+            if ControllerLayoutSettings.supportsShoulderOffset {
+                PanelSliderRow(loc("Shoulder button height"), title: loc("L/R"), leadingIcon: "arrow.up.and.down",
+                               value: $shoulderOffset,
+                               range: ControllerLayoutSettings.minShoulderOffset...ControllerLayoutSettings.maxShoulderOffset,
+                               step: ControllerLayoutSettings.shoulderOffsetStep,
+                               spokenValue: ControllerLayoutSettings.shoulderOffsetLabel(shoulderOffset))
+            }
         }
 
-        PanelSliderRow(loc("Stick deadzone"), title: loc("Deadzone"),
-                       value: $deadzone,
-                       range: ControllerLayoutSettings.minDeadzone...ControllerLayoutSettings.maxDeadzone,
-                       spokenValue: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded())) percent",
-                       readout: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded()))%")
-
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            PanelToggle(title: loc("Haptic feedback"), isOn: $haptics)
+        header("movement", loc("Movement"), "figure.walk")
+        if openSection == "movement" {
+            PanelToggle(title: loc("Floating left stick"), isOn: $floatingStick)
+            PanelSliderRow(loc("Stick deadzone"), title: loc("Deadzone"),
+                           value: $deadzone,
+                           range: ControllerLayoutSettings.minDeadzone...ControllerLayoutSettings.maxDeadzone,
+                           spokenValue: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded())) percent",
+                           readout: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded()))%")
         }
 
-        PanelToggle(title: loc("Hide on-screen controls when a controller is connected"), isOn: $autoHide)
+        header("camera", loc("Camera"), "camera.viewfinder")
+        if openSection == "camera" {
+            PanelCaption(text: loc("Swipe turns the camera as you drag. Swipe and hold keeps turning while your finger stays away from where it landed, with nothing drawn on screen. Floating stick draws a stick under your thumb."), prominent: false)
+            picker(loc("Right side"), selection: $rightMode,
+                   options: CremaRightMode.allCases.map { ($0, $0.title, $0.rawValue) })
+            if rightMode == CremaRightMode.swipe.rawValue || rightMode == CremaRightMode.hold.rawValue {
+                PanelSliderRow(loc("Camera swipe speed"), title: loc("Speed"), leadingIcon: "tortoise", trailingIcon: "hare",
+                               value: $swipeSpeed,
+                               range: CremaTouchModes.minSwipeSpeed...CremaTouchModes.maxSwipeSpeed,
+                               spokenValue: String(format: "%.1f times", swipeSpeed),
+                               readout: String(format: "%.1fx", swipeSpeed))
+            }
+            if rightMode != CremaRightMode.fixed.rawValue {
+                PanelToggle(title: loc("Reverse left and right"), isOn: $invertX)
+                PanelToggle(title: loc("Reverse up and down"), isOn: $invertY)
+                PanelToggle(title: loc("Double tap to centre the camera"), isOn: $doubleTapCenter)
+            }
+        }
 
-        PanelCaption(text: loc("Phone touch style: the left stick appears under your thumb, and you swipe the right side of the screen to turn the camera."))
-        PanelToggle(title: loc("Floating left stick"), isOn: $floatingStick)
-        PanelToggle(title: loc("Swipe the right side to turn the camera"), isOn: $swipeCamera)
-        if swipeCamera {
-            PanelSliderRow(loc("Camera swipe speed"), title: loc("Speed"), leadingIcon: "tortoise", trailingIcon: "hare",
-                           value: $swipeSpeed,
-                           range: CremaTouchModes.minSwipeSpeed...CremaTouchModes.maxSwipeSpeed,
-                           spokenValue: String(format: "%.1f times", swipeSpeed),
-                           readout: String(format: "%.1fx", swipeSpeed))
-            PanelToggle(title: loc("Double tap to centre the camera"), isOn: $doubleTapCenter)
+        header("buttons", loc("Buttons and taps"), "hand.tap")
+        if openSection == "buttons" {
+            PanelToggle(title: loc("One-touch combat moves"), isOn: $combos)
+            PanelToggle(title: loc("Show what is equipped on the buttons"), isOn: $context)
+            picker(loc("Tap the screen to press A"), selection: $tapConfirm,
+                   options: CremaTapConfirm.allCases.map { ($0, $0.title, $0.rawValue) })
+            PanelCaption(text: loc("For dialogs and \"press any button\" screens. Middle strip leaves the sides free for moving and aiming. Anywhere turns off double tap to centre."), prominent: false)
+        }
+
+        header("feedback", loc("Feedback and hiding"), "iphone.radiowaves.left.and.right")
+        if openSection == "feedback" {
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                PanelToggle(title: loc("Haptic feedback"), isOn: $haptics)
+            }
+            PanelToggle(title: loc("Hide on-screen controls when a controller is connected"), isOn: $autoHide)
         }
     }
 
@@ -107,8 +169,13 @@ struct CremaLayoutPanel: View {
         deadzone = ControllerLayoutSettings.defaultDeadzone
         CremaTouchModes.reset()
         floatingStick = CremaTouchModes.defaultFloatingStick
-        swipeCamera = CremaTouchModes.defaultSwipeCamera
+        rightMode = CremaTouchModes.defaultRightMode
         swipeSpeed = CremaTouchModes.defaultSwipeSpeed
+        invertX = CremaTouchModes.defaultInvertX
+        invertY = CremaTouchModes.defaultInvertY
         doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
+        tapConfirm = CremaTouchModes.defaultTapConfirm
+        combos = CremaTouchModes.defaultCombos
+        context = CremaTouchModes.defaultContext
     }
 }

@@ -385,6 +385,8 @@ int cemu_bridge_cache_file_import(unsigned long long titleId, const char* path, 
 const char* cemu_bridge_cpu_mode_detail(void);
 
 bool cemu_bridge_is_title_running(void);
+/// Copies `length` bytes (at most 4096) of the running game's memory, big-endian as the game stores them. False when no game is running or the range is not mapped.
+bool cemu_bridge_read_guest_memory(uint32_t address, uint8_t* out, uint32_t length);
 void cemu_bridge_pause(void);
 void cemu_bridge_resume(void);
 void cemu_bridge_shutdown_title(void);

@@ -16,6 +16,7 @@ enum CremaElement: String, CaseIterable, Codable, Hashable {
     case faceButtons
     case zl, l, r, zr
     case minus, home, plus
+    case combos
 
     var title: String {
         switch self {
@@ -30,6 +31,7 @@ enum CremaElement: String, CaseIterable, Codable, Hashable {
         case .minus: return loc("Minus button")
         case .home: return loc("HOME button")
         case .plus: return loc("Plus button")
+        case .combos: return loc("Combat move buttons")
         }
     }
 }

@@ -66,6 +66,8 @@ struct CremaLayout {
     var face = Cluster(centre: .zero, reach: 0, dead: 0, arms: [])
     var pills: [Pill] = []
     var faceButtons: [FaceButton] = []
+    /// The one-touch combat buttons, when switched on.
+    var combos: [(combo: CremaCombo, centre: CGPoint, radius: CGFloat)] = []
     /// Where every control sits, for the editor.
     var frames: [CremaElement: CGRect] = [:]
 
@@ -165,6 +167,20 @@ struct CremaLayout {
                 centre: CGPoint(x: layout.face.centre.x + cos(arm.angle) * distance,
                                 y: layout.face.centre.y + sin(arm.angle) * distance),
                 radius: 0.58 * u * facePlaced.scale))
+        }
+
+        if settings.touch.combos {
+            // A two by two block left of the face buttons, in the same spot whatever the face buttons were moved to.
+            let gap = 1.2 * u
+            let half = CGSize(width: gap / 2 + 0.55 * u, height: gap / 2 + 0.55 * u)
+            let homeX = max(rightX + 0.3 * u - 1.9 * u - 0.9 * u - half.width, boundsMinX + half.width + 0.2 * u)
+            let placed = place(.combos, centre: CGPoint(x: homeX, y: faceY), half: half)
+            let g = gap * placed.scale
+            for (i, combo) in CremaCombo.allCases.enumerated() {
+                let dx: CGFloat = i % 2 == 0 ? -g / 2 : g / 2
+                let dy: CGFloat = i / 2 == 0 ? -g / 2 : g / 2
+                layout.combos.append((combo, CGPoint(x: placed.centre.x + dx, y: placed.centre.y + dy), 0.5 * u * placed.scale))
+            }
         }
 
         let shoulderW = 2.3 * u

@@ -15,7 +15,13 @@ import UIKit
 /// together, and a finger that slides from one button to the next presses the next one.
 @MainActor
 final class CremaSurfaceView: UIView {
-    var settings = CremaSettings() { didSet { if oldValue != settings { setNeedsLayout() } } }
+    var settings = CremaSettings() {
+        didSet {
+            guard oldValue != settings else { return }
+            if oldValue.touch.context != settings.touch.context { startContextTimer() }
+            setNeedsLayout()
+        }
+    }
     var topInset: CGFloat = 0 { didSet { if oldValue != topInset { setNeedsLayout() } } }
     var padOpacity: CGFloat = 0.85 { didSet { content.opacity = Float(padOpacity) } }
     var hapticsEnabled = true
@@ -55,8 +61,12 @@ final class CremaSurfaceView: UIView {
         case stick(side: CremaSide, began: TimeInterval, travel: CGFloat)
         case keys(Set<CremaKey>)
         case screen
-        /// Left-side stick that appears where the thumb landed.
-        case floatStick(origin: CGPoint)
+        /// A stick that appears where the thumb landed.
+        case floatStick(side: CremaSide, origin: CGPoint, began: TimeInterval, travel: CGFloat)
+        /// A touch on screen that is only waiting to be a tap.
+        case tap(start: CGPoint, began: TimeInterval, travel: CGFloat)
+        /// One of the one-touch combat buttons.
+        case combo
         /// Right-side camera swipe. `last` is the previous position, for working out how far the finger moved.
         case swipe(start: CGPoint, last: CGPoint, began: TimeInterval, travel: CGFloat)
     }
@@ -64,14 +74,42 @@ final class CremaSurfaceView: UIView {
     private var swipeAxis = CGPoint.zero
     private var swipeLink: CADisplayLink?
     private var lastTap: (time: TimeInterval, point: CGPoint)?
-    private let floatBase = CAShapeLayer()
-    private let floatKnob = CAShapeLayer()
+    private var floatLayers: [CremaSide: (base: CAShapeLayer, knob: CAShapeLayer)] = [:]
+    private var comboHeld: Set<CremaKey> = []
+    private var comboRunning = false
+    private var comboToken = UUID()
+    private var comboLayers: [CremaCombo: CAShapeLayer] = [:]
 
     private var floatingOn: Bool { settings.touch.floatingStick }
-    private var swipeOn: Bool { settings.touch.swipeCamera }
+
+    private var contextState: WindWakerState?
+    private var contextTimer: Timer?
+
+    private func startContextTimer() {
+        contextTimer?.invalidate()
+        contextTimer = nil
+        guard settings.touch.context, window != nil else { return }
+        contextTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshContext() }
+        }
+        refreshContext()
+    }
+
+    private func refreshContext() {
+        let next = settings.touch.context ? WindWakerState.read() : nil
+        guard next != contextState else { return }
+        contextState = next
+        rebuild()
+    }
+
+    /// The combat buttons only appear once Link has a sword. Unknown state shows them.
+    private var combosShown: Bool {
+        guard settings.touch.context, !isEditing, let state = contextState else { return true }
+        return state.hasSword
+    }
 
     private func hidesRing(_ side: CremaSide) -> Bool {
-        side == .left ? floatingOn : swipeOn
+        side == .left ? floatingOn : settings.touch.rightMode != .fixed
     }
 
     private var layout = CremaLayout()
@@ -99,19 +137,25 @@ final class CremaSurfaceView: UIView {
         content.opacity = Float(padOpacity)
         layer.addSublayer(content)
         layer.addSublayer(editOverlay)
-        for shape in [floatBase, floatKnob] {
-            shape.isHidden = true
-            layer.addSublayer(shape)
+        for side in [CremaSide.left, .right] {
+            let base = CAShapeLayer()
+            let knob = CAShapeLayer()
+            base.fillColor = UIColor.black.withAlphaComponent(0.22).cgColor
+            base.strokeColor = UIColor.white.withAlphaComponent(0.3).cgColor
+            base.lineWidth = 1
+            knob.fillColor = Self.knobFill
+            for shape in [base, knob] {
+                shape.isHidden = true
+                layer.addSublayer(shape)
+            }
+            floatLayers[side] = (base, knob)
         }
-        floatBase.fillColor = UIColor.black.withAlphaComponent(0.22).cgColor
-        floatBase.strokeColor = UIColor.white.withAlphaComponent(0.3).cgColor
-        floatBase.lineWidth = 1
-        floatKnob.fillColor = Self.knobFill
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { stopSwipeLink() }
+        startContextTimer()
     }
 
     @available(*, unavailable)
@@ -162,11 +206,14 @@ final class CremaSurfaceView: UIView {
         }
 
         addCross(layout.dpad, u: u * layout.dpad.scale)
+        buildCombos(u: u)
 
         for button in layout.faceButtons {
             addKey(button.key, path: CGPath(ellipseIn: circleRect(button.centre, button.radius), transform: nil),
                    glyph: button.key.label, glyphSize: button.radius * 0.6 / 0.58, glyphAt: button.centre)
         }
+
+        addContextCaptions(u: u)
 
         let marks: [CremaKey: String] = [.minus: "\u{2212}", .plus: "+"]
         for pill in layout.pills {
@@ -180,6 +227,43 @@ final class CremaSurfaceView: UIView {
         CATransaction.commit()
         refreshVisuals()
         refreshEditOverlay()
+    }
+
+    /// Small names next to the buttons for what Link has equipped. Nothing is drawn until the game answers.
+    private func addContextCaptions(u: CGFloat) {
+        guard settings.touch.context, !isEditing, let state = contextState else { return }
+        let size = max(u * 0.22, 9)
+        func caption(_ text: String?, at point: CGPoint) {
+            guard let text, !text.isEmpty else { return }
+            let layer = CATextLayer()
+            layer.string = text
+            layer.font = Self.glyphFont(size)
+            layer.fontSize = size
+            layer.foregroundColor = UIColor.white.withAlphaComponent(0.85).cgColor
+            layer.alignmentMode = .center
+            layer.contentsScale = traitCollection.displayScale
+            layer.frame = CGRect(x: point.x - size * 4, y: point.y - size * 0.65, width: size * 8, height: size * 1.3)
+            content.addSublayer(layer)
+        }
+        for button in layout.faceButtons {
+            guard let arm = layout.face.arms.first(where: { $0.key == button.key }) else { continue }
+            let distance = button.radius + size * 1.1
+            let at = CGPoint(x: button.centre.x + cos(arm.angle) * distance, y: button.centre.y + sin(arm.angle) * distance)
+            switch button.key {
+            case .x: caption(state.label(forButton: 0), at: at)
+            case .y: caption(state.label(forButton: 1), at: at)
+            case .b: caption(state.hasSword ? loc("Sword") : nil, at: at)
+            default: break
+            }
+        }
+        for pill in layout.pills {
+            let below = CGPoint(x: pill.frame.midX, y: pill.frame.maxY + size * 0.9)
+            switch pill.key {
+            case .r: caption(state.label(forButton: 2), at: below)
+            case .zr: caption(state.hasShield ? loc("Shield") : loc("Crouch"), at: below)
+            default: break
+            }
+        }
     }
 
     /// Dashed outlines around every control while editing, with the selected one picked out.
@@ -279,6 +363,58 @@ final class CremaSurfaceView: UIView {
         return layer
     }
 
+    /// The combat buttons, placed by the layout so the editor can move them.
+    private func buildCombos(u: CGFloat) {
+        comboLayers.removeAll()
+        guard combosShown else { return }
+        for spot in layout.combos {
+            let button = shape(CGPath(ellipseIn: circleRect(spot.centre, spot.radius), transform: nil))
+            content.addSublayer(button)
+            addGlyph(spot.combo.glyph, size: spot.radius * 0.52, at: spot.centre)
+            comboLayers[spot.combo] = button
+        }
+    }
+
+    private func comboAt(_ point: CGPoint) -> CremaCombo? {
+        guard combosShown else { return nil }
+        return layout.combos.first { hypot(point.x - $0.centre.x, point.y - $0.centre.y) <= $0.radius * 1.2 }?.combo
+    }
+
+    private func flash(_ combo: CremaCombo, _ on: Bool) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        comboLayers[combo]?.fillColor = on ? Self.heldFill : Self.restFill
+        CATransaction.commit()
+    }
+
+    private func runCombo(_ combo: CremaCombo) {
+        guard !comboRunning else { return }
+        comboRunning = true
+        let token = UUID()
+        comboToken = token
+        if hapticsEnabled { impact.impactOccurred(intensity: 0.8) }
+        flash(combo, true)
+        Task { [weak self] in
+            var usedStick = false
+            for step in combo.steps {
+                guard let self, self.comboToken == token else { return }
+                self.comboHeld = step.keys
+                if step.stick != .zero {
+                    usedStick = true
+                    CremaOutput.shared.setStick(.left, axis: step.stick)
+                }
+                self.settle()
+                try? await Task.sleep(nanoseconds: UInt64(step.milliseconds) * 1_000_000)
+            }
+            guard let self, self.comboToken == token else { return }
+            self.comboHeld = []
+            if usedStick { CremaOutput.shared.setStick(.left, axis: .zero) }
+            self.comboRunning = false
+            self.settle()
+            self.flash(combo, false)
+        }
+    }
+
     private func addKey(_ key: CremaKey, path: CGPath, glyph: String, glyphSize: CGFloat, glyphAt: CGPoint) {
         let button = shape(path)
         content.addSublayer(button)
@@ -355,15 +491,19 @@ final class CremaSurfaceView: UIView {
         if isEditing { return self }
         if layout.ring(at: point) != nil || !layout.keys(at: point).isEmpty { return self }
         if touchscreenLocal?.contains(point) == true { return self }
-        if touchRegion(at: point) != nil { return self }
+        if comboAt(point) != nil || touchRegion(at: point) != nil { return self }
         return nil
     }
 
+    private enum Region { case left, right, center }
+
     /// Which phone-style region a point falls in. The strip under the status bar stays free for the top bar's gestures.
-    private func touchRegion(at point: CGPoint) -> CremaSide? {
-        guard floatingOn || swipeOn, point.y > topInset + layout.unit * 0.8 else { return nil }
-        if point.x < bounds.midX { return floatingOn ? .left : nil }
-        return swipeOn ? .right : nil
+    private func touchRegion(at point: CGPoint) -> Region? {
+        let t = settings.touch
+        guard point.y > topInset + layout.unit * 0.8 else { return nil }
+        if t.tapConfirm == .center, abs(point.x - bounds.midX) <= bounds.width * 0.15 { return .center }
+        if point.x < bounds.midX { return (floatingOn || t.tapConfirm == .anywhere) ? .left : nil }
+        return (t.rightMode != .fixed || t.tapConfirm == .anywhere) ? .right : nil
     }
 
     // MARK: Touches
@@ -461,47 +601,84 @@ final class CremaSurfaceView: UIView {
             claims[touch] = .keys(keys)
             return
         }
+        if let combo = comboAt(p) {
+            claims[touch] = .combo
+            runCombo(combo)
+            return
+        }
         if touchscreenLocal?.contains(p) == true, !claims.values.contains(where: { if case .screen = $0 { return true } else { return false } }) {
             claims[touch] = .screen
             sendTouchscreen(p)
             return
         }
+        beginRegion(touch, at: p)
+    }
+
+    private func beginRegion(_ touch: UITouch, at p: CGPoint) {
+        func has(_ test: (Claim) -> Bool) -> Bool { claims.values.contains(where: test) }
+        func floating(_ side: CremaSide) -> Bool { has { if case .floatStick(let s, _, _, _) = $0 { return s == side } else { return false } } }
+        let t = settings.touch
         switch touchRegion(at: p) {
-        case .left where !claims.values.contains(where: { if case .floatStick = $0 { return true } else { return false } }):
-            claims[touch] = .floatStick(origin: p)
-            showFloatingStick(at: p)
-        case .right where !claims.values.contains(where: { if case .swipe = $0 { return true } else { return false } }):
-            claims[touch] = .swipe(start: p, last: p, began: touch.timestamp, travel: 0)
-        default:
+        case .center:
+            claims[touch] = .tap(start: p, began: touch.timestamp, travel: 0)
+        case .left:
+            if floatingOn {
+                guard !floating(.left) else { return }
+                claims[touch] = .floatStick(side: .left, origin: p, began: touch.timestamp, travel: 0)
+                showFloatingStick(.left, at: p)
+            } else {
+                claims[touch] = .tap(start: p, began: touch.timestamp, travel: 0)
+            }
+        case .right:
+            switch t.rightMode {
+            case .swipe:
+                guard !has({ if case .swipe = $0 { return true } else { return false } }) else { return }
+                claims[touch] = .swipe(start: p, last: p, began: touch.timestamp, travel: 0)
+            case .floating, .hold:
+                guard !floating(.right) else { return }
+                claims[touch] = .floatStick(side: .right, origin: p, began: touch.timestamp, travel: 0)
+                if t.rightMode == .floating { showFloatingStick(.right, at: p) }
+            case .fixed:
+                claims[touch] = .tap(start: p, began: touch.timestamp, travel: 0)
+            }
+        case nil:
             break
         }
     }
 
-    private var floatRadius: CGFloat {
-        layout.rings.first(where: { $0.side == .left })?.radius ?? layout.unit * 2
+    private func floatRadius(_ side: CremaSide) -> CGFloat {
+        let ring = layout.rings.first(where: { $0.side == side })?.radius ?? layout.unit * 2
+        // Swipe and hold needs a short reach, since nothing is drawn: faster settings shorten it further.
+        if side == .right, settings.touch.rightMode == .hold {
+            return max(ring * 0.45 / CGFloat(max(settings.touch.swipeSpeed, 0.4)), layout.unit * 0.35)
+        }
+        return ring
     }
 
-    private func showFloatingStick(at p: CGPoint) {
-        let r = floatRadius
+    private func showFloatingStick(_ side: CremaSide, at p: CGPoint) {
+        guard let pair = floatLayers[side] else { return }
+        let r = floatRadius(side)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        floatBase.path = CGPath(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2), transform: nil)
+        pair.base.path = CGPath(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2), transform: nil)
         let k = r * 0.42
-        floatKnob.path = CGPath(ellipseIn: CGRect(x: -k, y: -k, width: k * 2, height: k * 2), transform: nil)
-        floatKnob.position = p
-        floatBase.isHidden = false
-        floatKnob.isHidden = false
-        floatBase.opacity = Float(padOpacity)
-        floatKnob.opacity = Float(padOpacity)
+        pair.knob.path = CGPath(ellipseIn: CGRect(x: -k, y: -k, width: k * 2, height: k * 2), transform: nil)
+        pair.knob.position = p
+        for shape in [pair.base, pair.knob] {
+            shape.isHidden = false
+            shape.opacity = Float(padOpacity)
+        }
         CATransaction.commit()
         if hapticsEnabled { impact.impactOccurred(intensity: 0.4) }
     }
 
-    private func hideFloatingStick() {
+    private func hideFloatingStick(_ side: CremaSide? = nil) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        floatBase.isHidden = true
-        floatKnob.isHidden = true
+        for (key, pair) in floatLayers where side == nil || side == key {
+            pair.base.isHidden = true
+            pair.knob.isHidden = true
+        }
         CATransaction.commit()
     }
 
@@ -534,10 +711,31 @@ final class CremaSurfaceView: UIView {
 
     private func addSwipe(_ delta: CGPoint) {
         guard layout.unit > 0 else { return }
-        let gain = CGFloat(settings.touch.swipeSpeed) / (layout.unit * 0.6)
+        let t = settings.touch
+        let gain = CGFloat(t.swipeSpeed) / (layout.unit * 0.6)
         func clamp(_ v: CGFloat) -> CGFloat { min(max(v, -1), 1) }
-        swipeAxis = CGPoint(x: clamp(swipeAxis.x + delta.x * gain), y: clamp(swipeAxis.y + delta.y * gain))
+        // Finger right turns the camera right and finger down looks down (stick y points up).
+        let dx = delta.x * gain * (t.invertX ? -1 : 1)
+        let dy = -delta.y * gain * (t.invertY ? -1 : 1)
+        swipeAxis = CGPoint(x: clamp(swipeAxis.x + dx), y: clamp(swipeAxis.y + dy))
         startSwipeLink()
+    }
+
+    /// A quick tap: A in the tap modes, or half of a double tap that centres the camera.
+    private func registerTap(at start: CGPoint, time: TimeInterval, region: Region) {
+        let t = settings.touch
+        if t.tapConfirm == .anywhere || (region == .center && t.tapConfirm != .off) {
+            pulse(.a)
+            return
+        }
+        guard region == .right, t.doubleTapCenter else { lastTap = nil; return }
+        if let previous = lastTap, time - previous.time < 0.35,
+           hypot(start.x - previous.point.x, start.y - previous.point.y) < layout.unit * 2 {
+            lastTap = nil
+            pulse(.zl)
+        } else {
+            lastTap = (time, start)
+        }
     }
 
     private func move(_ touch: UITouch) {
@@ -555,16 +753,24 @@ final class CremaSurfaceView: UIView {
             claims[touch] = .keys(layout.keys(at: p))
         case .screen:
             sendTouchscreen(p)
-        case .floatStick(let origin):
-            let r = floatRadius
+        case .floatStick(let side, let origin, let began, let travel):
+            let r = floatRadius(side)
             let offset = CGPoint(x: p.x - origin.x, y: p.y - origin.y)
             let inside = CremaStickMath.knob(offset: offset, radius: r)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            floatKnob.position = CGPoint(x: origin.x + inside.x, y: origin.y + inside.y)
+            floatLayers[side]?.knob.position = CGPoint(x: origin.x + inside.x, y: origin.y + inside.y)
             CATransaction.commit()
-            CremaOutput.shared.setStick(.left, axis: CremaStickMath.axis(offset: offset, radius: r,
-                                                                         deadzone: settings.deadzone))
+            var axis = CremaStickMath.axis(offset: offset, radius: r, deadzone: settings.deadzone)
+            if side == .right {
+                axis = CGPoint(x: axis.x * (settings.touch.invertX ? -1 : 1), y: axis.y * (settings.touch.invertY ? -1 : 1))
+            }
+            claims[touch] = .floatStick(side: side, origin: origin, began: began, travel: max(travel, hypot(offset.x, offset.y)))
+            CremaOutput.shared.setStick(side, axis: axis)
+        case .tap(let start, let began, let travel):
+            claims[touch] = .tap(start: start, began: began, travel: max(travel, hypot(p.x - start.x, p.y - start.y)))
+        case .combo:
+            break
         case .swipe(let start, let last, let began, let travel):
             addSwipe(CGPoint(x: p.x - last.x, y: p.y - last.y))
             claims[touch] = .swipe(start: start, last: p, began: began, travel: max(travel, hypot(p.x - start.x, p.y - start.y)))
@@ -585,18 +791,23 @@ final class CremaSurfaceView: UIView {
             break
         case .screen:
             CremaOutput.shared.setTouchscreen(nil)
-        case .floatStick:
-            hideFloatingStick()
-            CremaOutput.shared.setStick(.left, axis: .zero)
+        case .floatStick(let side, let origin, let began, let travel):
+            hideFloatingStick(side)
+            CremaOutput.shared.setStick(side, axis: .zero)
+            if !cancelled, touch.timestamp - began < 0.25, travel < layout.unit * 0.4 {
+                registerTap(at: origin, time: touch.timestamp, region: side == .right ? .right : .left)
+            }
+        case .tap(let start, let began, let travel):
+            if !cancelled, touch.timestamp - began < 0.25, travel < layout.unit * 0.4 {
+                registerTap(at: start, time: touch.timestamp, region: .center)
+            }
+        case .combo:
+            break
         case .swipe(let start, _, let began, let travel):
-            guard !cancelled, settings.touch.doubleTapCenter, touch.timestamp - began < 0.25,
-                  travel < layout.unit * 0.4 else { lastTap = nil; return }
-            if let previous = lastTap, touch.timestamp - previous.time < 0.35,
-               hypot(start.x - previous.point.x, start.y - previous.point.y) < layout.unit * 2 {
-                lastTap = nil
-                pulse(.zl)
+            if !cancelled, touch.timestamp - began < 0.25, travel < layout.unit * 0.4 {
+                registerTap(at: start, time: touch.timestamp, region: .right)
             } else {
-                lastTap = (touch.timestamp, start)
+                lastTap = nil
             }
         }
     }
@@ -622,14 +833,14 @@ final class CremaSurfaceView: UIView {
 
     /// Works out which keys should be down from every finger and sends only what changed.
     private func settle() {
-        var wanted = pulsing
+        var wanted = pulsing.union(comboHeld)
         for case .keys(let keys) in claims.values { wanted.formUnion(keys) }
         let released = held.subtracting(wanted)
         let pressed = wanted.subtracting(held)
         guard !released.isEmpty || !pressed.isEmpty else { return }
         for key in released { CremaOutput.shared.setKey(key, pressed: false) }
         for key in pressed { CremaOutput.shared.setKey(key, pressed: true) }
-        if !pressed.isEmpty, hapticsEnabled {
+        if !pressed.isEmpty, hapticsEnabled, !comboRunning {
             impact.impactOccurred(intensity: 0.7)
         }
         held = wanted
@@ -643,6 +854,9 @@ final class CremaSurfaceView: UIView {
         held.removeAll()
         hideFloatingStick()
         stopSwipeLink()
+        comboToken = UUID()
+        comboHeld = []
+        comboRunning = false
         lastTap = nil
         for side in [CremaSide.left, .right] { moveKnob(side, to: .zero) }
         CremaOutput.shared.releaseAll()
