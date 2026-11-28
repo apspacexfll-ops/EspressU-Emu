@@ -14,7 +14,7 @@ configFiles:
 # real EspressU.xcodeproj is not regenerated while open in Xcode.
 settings:
   PRODUCT_NAME: EspressU
-  PRODUCT_BUNDLE_IDENTIFIER: dev.espressu.EspressU
+  PRODUCT_BUNDLE_IDENTIFIER: local.windwakerhd.player
   SDKROOT: iphoneos
   IPHONEOS_DEPLOYMENT_TARGET: '17.4'
   CODE_SIGN_IDENTITY: iPhone Developer
@@ -33,7 +33,7 @@ settings:
   ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   MARKETING_VERSION: '1.5'
   CURRENT_PROJECT_VERSION: '1'
-  INFOPLIST_KEY_CFBundleDisplayName: EspressU
+  INFOPLIST_KEY_CFBundleDisplayName: 'Wind Waker HD'
   INFOPLIST_KEY_LSApplicationCategoryType: 'public.app-category.games'
   INFOPLIST_KEY_UILaunchScreen_Generation: 'YES'
   INFOPLIST_KEY_UIApplicationSceneManifest_Generation: 'YES'
@@ -115,7 +115,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: StikJITHelper
-        PRODUCT_BUNDLE_IDENTIFIER: dev.espressu.EspressU.StikJITHelper
+        PRODUCT_BUNDLE_IDENTIFIER: local.windwakerhd.player.StikJITHelper
         INFOPLIST_FILE: StikJITHelper/Info.plist
         GENERATE_INFOPLIST_FILE: 'NO'
         CODE_SIGN_ENTITLEMENTS: ''

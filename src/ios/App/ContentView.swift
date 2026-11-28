@@ -462,6 +462,9 @@ struct GameBrowserView: View {
                 }
             }
             .task { await installFromInbox() }
+            .onAppear { autoLaunchSingleGame() }
+            .onValueChange(of: gameManager.games.count) { _ in autoLaunchSingleGame() }
+            .onValueChange(of: gameManager.isLoading) { _ in autoLaunchSingleGame() }
             .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in
                 guard scenePhase == .active, gameManager.emulationState == .idle, !JITStatus.isUsable else { return }
                 StikJITCoordinator.shared.autoEnableIfPossible()
@@ -747,6 +750,16 @@ struct GameBrowserView: View {
         } label: {
             DestructiveSettingsLabel(title: game.removeActionTitle, systemImage: "trash")
         }
+    }
+
+    /// Single-game edition: start the game as soon as it is in the library, once per run of the app.
+    private func autoLaunchSingleGame() {
+        guard SingleGameEdition.isEnabled, showingGameBrowser,
+              gameManager.emulationState == .idle, !gameManager.isLoading,
+              gameManager.importState == .idle,
+              let game = gameManager.games.first(where: { SingleGameEdition.allows($0) && !$0.isUnavailable }),
+              SingleGameEdition.takeAutoLaunch() else { return }
+        playGame(game)
     }
 
     private func playGame(_ game: GameMetadata) {

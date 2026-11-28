@@ -55,6 +55,10 @@ struct CremaPad: View {
     @AppStorage(ControllerLayoutSettings.opacityKey) private var opacity = ControllerLayoutSettings.defaultOpacity
     @AppStorage(ControllerLayoutSettings.hapticsKey) private var haptics = ControllerLayoutSettings.defaultHaptics
     @AppStorage(ControllerLayoutSettings.deadzoneKey) private var deadzone = ControllerLayoutSettings.defaultDeadzone
+    @AppStorage(CremaTouchModes.floatingStickKey) private var floatingStick = CremaTouchModes.defaultFloatingStick
+    @AppStorage(CremaTouchModes.swipeCameraKey) private var swipeCamera = CremaTouchModes.defaultSwipeCamera
+    @AppStorage(CremaTouchModes.swipeSpeedKey) private var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
+    @AppStorage(CremaTouchModes.doubleTapCenterKey) private var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
 
     var body: some View {
         CremaRepresentable(
@@ -62,7 +66,9 @@ struct CremaPad: View {
                 scale: scale, stickSpacing: stickSpacing,
                 shoulderOffset: ControllerLayoutSettings.effectiveShoulderOffset(shoulderOffset),
                 deadzone: deadzone,
-                elements: CremaElementOverrides(json: elementsJSON) ?? CremaElementOverrides()),
+                elements: CremaElementOverrides(json: elementsJSON) ?? CremaElementOverrides(),
+                touch: CremaTouchOptions(floatingStick: floatingStick, swipeCamera: swipeCamera,
+                                         swipeSpeed: swipeSpeed, doubleTapCenter: doubleTapCenter)),
             opacity: opacity, haptics: haptics, enabled: enabled, topInset: topInset,
             touchscreenFrame: screens.gamepad,
             editing: editing, selection: selection, elementsJSON: $elementsJSON)

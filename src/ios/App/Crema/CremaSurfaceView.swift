@@ -55,6 +55,23 @@ final class CremaSurfaceView: UIView {
         case stick(side: CremaSide, began: TimeInterval, travel: CGFloat)
         case keys(Set<CremaKey>)
         case screen
+        /// Left-side stick that appears where the thumb landed.
+        case floatStick(origin: CGPoint)
+        /// Right-side camera swipe. `last` is the previous position, for working out how far the finger moved.
+        case swipe(start: CGPoint, last: CGPoint, began: TimeInterval, travel: CGFloat)
+    }
+
+    private var swipeAxis = CGPoint.zero
+    private var swipeLink: CADisplayLink?
+    private var lastTap: (time: TimeInterval, point: CGPoint)?
+    private let floatBase = CAShapeLayer()
+    private let floatKnob = CAShapeLayer()
+
+    private var floatingOn: Bool { settings.touch.floatingStick }
+    private var swipeOn: Bool { settings.touch.swipeCamera }
+
+    private func hidesRing(_ side: CremaSide) -> Bool {
+        side == .left ? floatingOn : swipeOn
     }
 
     private var layout = CremaLayout()
@@ -82,6 +99,19 @@ final class CremaSurfaceView: UIView {
         content.opacity = Float(padOpacity)
         layer.addSublayer(content)
         layer.addSublayer(editOverlay)
+        for shape in [floatBase, floatKnob] {
+            shape.isHidden = true
+            layer.addSublayer(shape)
+        }
+        floatBase.fillColor = UIColor.black.withAlphaComponent(0.22).cgColor
+        floatBase.strokeColor = UIColor.white.withAlphaComponent(0.3).cgColor
+        floatBase.lineWidth = 1
+        floatKnob.fillColor = Self.knobFill
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopSwipeLink() }
     }
 
     @available(*, unavailable)
@@ -114,7 +144,7 @@ final class CremaSurfaceView: UIView {
         layout = CremaLayout.make(size: bounds.size, safe: safeAreaInsets, topInset: topInset, settings: settings)
         let u = layout.unit
 
-        for ring in layout.rings {
+        for ring in layout.rings where !hidesRing(ring.side) {
             let base = shape(CGPath(ellipseIn: circleRect(ring.centre, ring.radius), transform: nil),
                              fill: UIColor.black.withAlphaComponent(0.22).cgColor)
             content.addSublayer(base)
@@ -325,7 +355,15 @@ final class CremaSurfaceView: UIView {
         if isEditing { return self }
         if layout.ring(at: point) != nil || !layout.keys(at: point).isEmpty { return self }
         if touchscreenLocal?.contains(point) == true { return self }
+        if touchRegion(at: point) != nil { return self }
         return nil
+    }
+
+    /// Which phone-style region a point falls in. The strip under the status bar stays free for the top bar's gestures.
+    private func touchRegion(at point: CGPoint) -> CremaSide? {
+        guard floatingOn || swipeOn, point.y > topInset + layout.unit * 0.8 else { return nil }
+        if point.x < bounds.midX { return floatingOn ? .left : nil }
+        return swipeOn ? .right : nil
     }
 
     // MARK: Touches
@@ -413,7 +451,7 @@ final class CremaSurfaceView: UIView {
 
     private func begin(_ touch: UITouch) {
         let p = touch.location(in: self)
-        if let ring = layout.ring(at: p), !claimedSticks().contains(ring.side) {
+        if let ring = layout.ring(at: p), !hidesRing(ring.side), !claimedSticks().contains(ring.side) {
             claims[touch] = .stick(side: ring.side, began: touch.timestamp, travel: 0)
             move(touch)
             return
@@ -426,7 +464,80 @@ final class CremaSurfaceView: UIView {
         if touchscreenLocal?.contains(p) == true, !claims.values.contains(where: { if case .screen = $0 { return true } else { return false } }) {
             claims[touch] = .screen
             sendTouchscreen(p)
+            return
         }
+        switch touchRegion(at: p) {
+        case .left where !claims.values.contains(where: { if case .floatStick = $0 { return true } else { return false } }):
+            claims[touch] = .floatStick(origin: p)
+            showFloatingStick(at: p)
+        case .right where !claims.values.contains(where: { if case .swipe = $0 { return true } else { return false } }):
+            claims[touch] = .swipe(start: p, last: p, began: touch.timestamp, travel: 0)
+        default:
+            break
+        }
+    }
+
+    private var floatRadius: CGFloat {
+        layout.rings.first(where: { $0.side == .left })?.radius ?? layout.unit * 2
+    }
+
+    private func showFloatingStick(at p: CGPoint) {
+        let r = floatRadius
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        floatBase.path = CGPath(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2), transform: nil)
+        let k = r * 0.42
+        floatKnob.path = CGPath(ellipseIn: CGRect(x: -k, y: -k, width: k * 2, height: k * 2), transform: nil)
+        floatKnob.position = p
+        floatBase.isHidden = false
+        floatKnob.isHidden = false
+        floatBase.opacity = Float(padOpacity)
+        floatKnob.opacity = Float(padOpacity)
+        CATransaction.commit()
+        if hapticsEnabled { impact.impactOccurred(intensity: 0.4) }
+    }
+
+    private func hideFloatingStick() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        floatBase.isHidden = true
+        floatKnob.isHidden = true
+        CATransaction.commit()
+    }
+
+    // MARK: Swipe camera
+
+    private func startSwipeLink() {
+        guard swipeLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(swipeTick))
+        link.add(to: .main, forMode: .common)
+        swipeLink = link
+    }
+
+    private func stopSwipeLink() {
+        swipeLink?.invalidate()
+        swipeLink = nil
+        swipeAxis = .zero
+    }
+
+    /// The finger only reports when it moves, so the camera eases back to rest between reports.
+    @objc private func swipeTick() {
+        CremaOutput.shared.setStick(.right, axis: swipeAxis)
+        let fingerDown = claims.values.contains { if case .swipe = $0 { return true } else { return false } }
+        swipeAxis = CGPoint(x: swipeAxis.x * 0.5, y: swipeAxis.y * 0.5)
+        if hypot(swipeAxis.x, swipeAxis.y) < 0.02 {
+            CremaOutput.shared.setStick(.right, axis: .zero)
+            swipeAxis = .zero
+            if !fingerDown { stopSwipeLink() }
+        }
+    }
+
+    private func addSwipe(_ delta: CGPoint) {
+        guard layout.unit > 0 else { return }
+        let gain = CGFloat(settings.touch.swipeSpeed) / (layout.unit * 0.6)
+        func clamp(_ v: CGFloat) -> CGFloat { min(max(v, -1), 1) }
+        swipeAxis = CGPoint(x: clamp(swipeAxis.x + delta.x * gain), y: clamp(swipeAxis.y + delta.y * gain))
+        startSwipeLink()
     }
 
     private func move(_ touch: UITouch) {
@@ -444,6 +555,19 @@ final class CremaSurfaceView: UIView {
             claims[touch] = .keys(layout.keys(at: p))
         case .screen:
             sendTouchscreen(p)
+        case .floatStick(let origin):
+            let r = floatRadius
+            let offset = CGPoint(x: p.x - origin.x, y: p.y - origin.y)
+            let inside = CremaStickMath.knob(offset: offset, radius: r)
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            floatKnob.position = CGPoint(x: origin.x + inside.x, y: origin.y + inside.y)
+            CATransaction.commit()
+            CremaOutput.shared.setStick(.left, axis: CremaStickMath.axis(offset: offset, radius: r,
+                                                                         deadzone: settings.deadzone))
+        case .swipe(let start, let last, let began, let travel):
+            addSwipe(CGPoint(x: p.x - last.x, y: p.y - last.y))
+            claims[touch] = .swipe(start: start, last: p, began: began, travel: max(travel, hypot(p.x - start.x, p.y - start.y)))
         }
     }
 
@@ -461,6 +585,19 @@ final class CremaSurfaceView: UIView {
             break
         case .screen:
             CremaOutput.shared.setTouchscreen(nil)
+        case .floatStick:
+            hideFloatingStick()
+            CremaOutput.shared.setStick(.left, axis: .zero)
+        case .swipe(let start, _, let began, let travel):
+            guard !cancelled, settings.touch.doubleTapCenter, touch.timestamp - began < 0.25,
+                  travel < layout.unit * 0.4 else { lastTap = nil; return }
+            if let previous = lastTap, touch.timestamp - previous.time < 0.35,
+               hypot(start.x - previous.point.x, start.y - previous.point.y) < layout.unit * 2 {
+                lastTap = nil
+                pulse(.zl)
+            } else {
+                lastTap = (touch.timestamp, start)
+            }
         }
     }
 
@@ -504,6 +641,9 @@ final class CremaSurfaceView: UIView {
         claims.removeAll()
         pulsing.removeAll()
         held.removeAll()
+        hideFloatingStick()
+        stopSwipeLink()
+        lastTap = nil
         for side in [CremaSide.left, .right] { moveKnob(side, to: .zero) }
         CremaOutput.shared.releaseAll()
         refreshVisuals()

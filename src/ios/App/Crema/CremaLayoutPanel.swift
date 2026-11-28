@@ -20,6 +20,10 @@ struct CremaLayoutPanel: View {
     @AppStorage(ControllerLayoutSettings.hapticsKey) private var haptics = ControllerLayoutSettings.defaultHaptics
     @AppStorage(ControllerLayoutSettings.autoHideWithControllerKey) private var autoHide = ControllerLayoutSettings.defaultAutoHideWithController
     @AppStorage(ControllerLayoutSettings.deadzoneKey) private var deadzone = ControllerLayoutSettings.defaultDeadzone
+    @AppStorage(CremaTouchModes.floatingStickKey) private var floatingStick = CremaTouchModes.defaultFloatingStick
+    @AppStorage(CremaTouchModes.swipeCameraKey) private var swipeCamera = CremaTouchModes.defaultSwipeCamera
+    @AppStorage(CremaTouchModes.swipeSpeedKey) private var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
+    @AppStorage(CremaTouchModes.doubleTapCenterKey) private var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
 
     var body: some View {
         LayoutPanelCard(rows: { rows }, footer: {
@@ -82,6 +86,18 @@ struct CremaLayoutPanel: View {
         }
 
         PanelToggle(title: loc("Hide on-screen controls when a controller is connected"), isOn: $autoHide)
+
+        PanelCaption(text: loc("Phone touch style: the left stick appears under your thumb, and you swipe the right side of the screen to turn the camera."))
+        PanelToggle(title: loc("Floating left stick"), isOn: $floatingStick)
+        PanelToggle(title: loc("Swipe the right side to turn the camera"), isOn: $swipeCamera)
+        if swipeCamera {
+            PanelSliderRow(loc("Camera swipe speed"), title: loc("Speed"), leadingIcon: "tortoise", trailingIcon: "hare",
+                           value: $swipeSpeed,
+                           range: CremaTouchModes.minSwipeSpeed...CremaTouchModes.maxSwipeSpeed,
+                           spokenValue: String(format: "%.1f times", swipeSpeed),
+                           readout: String(format: "%.1fx", swipeSpeed))
+            PanelToggle(title: loc("Double tap to centre the camera"), isOn: $doubleTapCenter)
+        }
     }
 
     private func reset() {
@@ -89,5 +105,10 @@ struct CremaLayoutPanel: View {
         haptics = ControllerLayoutSettings.defaultHaptics
         autoHide = ControllerLayoutSettings.defaultAutoHideWithController
         deadzone = ControllerLayoutSettings.defaultDeadzone
+        CremaTouchModes.reset()
+        floatingStick = CremaTouchModes.defaultFloatingStick
+        swipeCamera = CremaTouchModes.defaultSwipeCamera
+        swipeSpeed = CremaTouchModes.defaultSwipeSpeed
+        doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
     }
 }

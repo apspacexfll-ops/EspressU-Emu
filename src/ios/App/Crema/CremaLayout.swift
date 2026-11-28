@@ -16,6 +16,7 @@ struct CremaSettings: Equatable {
     var shoulderOffset: Double = ControllerLayoutSettings.defaultShoulderOffset
     var deadzone: Double = ControllerLayoutSettings.defaultDeadzone
     var elements = CremaElementOverrides()
+    var touch = CremaTouchOptions()
 }
 
 /// Where every Crema control sits for a given screen. Pure geometry: no views, no touches.

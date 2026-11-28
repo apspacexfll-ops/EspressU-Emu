@@ -250,7 +250,7 @@ class GameManager: ObservableObject {
             print("Error scanning Roms directory")
             return
         }
-        let sortedDiscovered = discovered.sorted { $0.title < $1.title }
+        let sortedDiscovered = discovered.filter(SingleGameEdition.allows).sorted { $0.title < $1.title }
         if !showSpinner, sortedDiscovered.map({ $0.id + "|" + $0.romPath + "|" + ($0.isUnavailable ? "x" : "") }) == games.map({ $0.id + "|" + $0.romPath + "|" + ($0.isUnavailable ? "x" : "") }) { return }
         self.games = sortedDiscovered
         PerGameKeyMigration.run(games: self.games)
@@ -958,6 +958,11 @@ class GameManager: ObservableObject {
 
     func launchGame(_ game: GameMetadata) {
         guard emulationState == .idle else { return }
+        guard SingleGameEdition.allows(game) else {
+            lastStatusMessage = loc("This edition only plays The Legend of Zelda: The Wind Waker HD.")
+            emulationState = .error
+            return
+        }
         LibraryPlayStats.shared.recordLaunch(of: game.id)
         launchToken = UUID()
         currentGame = game
