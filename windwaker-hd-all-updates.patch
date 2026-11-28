@@ -1,0 +1,1033 @@
+diff --git a/WINDWAKER_EDITION.md b/WINDWAKER_EDITION.md
+index ebf4378..caf44be 100644
+--- a/WINDWAKER_EDITION.md
++++ b/WINDWAKER_EDITION.md
+@@ -4,6 +4,10 @@ A one-game build of EspressU for personal use. It ships no game files; import yo
+ 
+ - App name "Wind Waker HD", bundle id `local.windwakerhd.player` (installs next to EspressU).
+ - Library is filtered to Wind Waker HD and the game starts automatically on launch (`SingleGameEdition.swift`, flip `isEnabled` to undo).
+-- Touch controls: floating left stick, swipe-to-aim camera with a speed slider, double-tap to centre (presses ZL). Toggles live in the controls panel.
++- Touch controls (all switchable in the controls panel, which is grouped into sections):
++  - Floating left stick.
++  - Right side: swipe camera (speed slider), floating stick, or the original fixed stick; reverse left/right and up/down; double-tap to centre (presses ZL).
++  - One-touch combat moves: jump attack, vertical slash, spin attack, backflip.
++  - Tap the screen to press A (middle strip or anywhere) for dialogs and "press any button" screens.
+ 
+ Crema touch controls by EspressU (https://espressu.dev)
+diff --git a/src/ios/App/Crema/CremaElements.swift b/src/ios/App/Crema/CremaElements.swift
+index 2c615f4..1f86e9a 100644
+--- a/src/ios/App/Crema/CremaElements.swift
++++ b/src/ios/App/Crema/CremaElements.swift
+@@ -16,6 +16,7 @@ enum CremaElement: String, CaseIterable, Codable, Hashable {
+     case faceButtons
+     case zl, l, r, zr
+     case minus, home, plus
++    case combos
+ 
+     var title: String {
+         switch self {
+@@ -30,6 +31,7 @@ enum CremaElement: String, CaseIterable, Codable, Hashable {
+         case .minus: return loc("Minus button")
+         case .home: return loc("HOME button")
+         case .plus: return loc("Plus button")
++        case .combos: return loc("Combat move buttons")
+         }
+     }
+ }
+diff --git a/src/ios/App/Crema/CremaLayout.swift b/src/ios/App/Crema/CremaLayout.swift
+index 9fcce2e..84a44fe 100644
+--- a/src/ios/App/Crema/CremaLayout.swift
++++ b/src/ios/App/Crema/CremaLayout.swift
+@@ -66,6 +66,8 @@ struct CremaLayout {
+     var face = Cluster(centre: .zero, reach: 0, dead: 0, arms: [])
+     var pills: [Pill] = []
+     var faceButtons: [FaceButton] = []
++    /// The one-touch combat buttons, when switched on.
++    var combos: [(combo: CremaCombo, centre: CGPoint, radius: CGFloat)] = []
+     /// Where every control sits, for the editor.
+     var frames: [CremaElement: CGRect] = [:]
+ 
+@@ -167,6 +169,20 @@ struct CremaLayout {
+                 radius: 0.58 * u * facePlaced.scale))
+         }
+ 
++        if settings.touch.combos {
++            // A two by two block left of the face buttons, in the same spot whatever the face buttons were moved to.
++            let gap = 1.2 * u
++            let half = CGSize(width: gap / 2 + 0.55 * u, height: gap / 2 + 0.55 * u)
++            let homeX = max(rightX + 0.3 * u - 1.9 * u - 0.9 * u - half.width, boundsMinX + half.width + 0.2 * u)
++            let placed = place(.combos, centre: CGPoint(x: homeX, y: faceY), half: half)
++            let g = gap * placed.scale
++            for (i, combo) in CremaCombo.allCases.enumerated() {
++                let dx: CGFloat = i % 2 == 0 ? -g / 2 : g / 2
++                let dy: CGFloat = i / 2 == 0 ? -g / 2 : g / 2
++                layout.combos.append((combo, CGPoint(x: placed.centre.x + dx, y: placed.centre.y + dy), 0.5 * u * placed.scale))
++            }
++        }
++
+         let shoulderW = 2.3 * u
+         let shoulderH = 0.95 * u
+         let columnsTop = min(leftStickY - 1.55 * u, faceY - 1.9 * u)
+diff --git a/src/ios/App/Crema/CremaLayoutPanel.swift b/src/ios/App/Crema/CremaLayoutPanel.swift
+index 3c29073..342af0e 100644
+--- a/src/ios/App/Crema/CremaLayoutPanel.swift
++++ b/src/ios/App/Crema/CremaLayoutPanel.swift
+@@ -21,9 +21,16 @@ struct CremaLayoutPanel: View {
+     @AppStorage(ControllerLayoutSettings.autoHideWithControllerKey) private var autoHide = ControllerLayoutSettings.defaultAutoHideWithController
+     @AppStorage(ControllerLayoutSettings.deadzoneKey) private var deadzone = ControllerLayoutSettings.defaultDeadzone
+     @AppStorage(CremaTouchModes.floatingStickKey) private var floatingStick = CremaTouchModes.defaultFloatingStick
+-    @AppStorage(CremaTouchModes.swipeCameraKey) private var swipeCamera = CremaTouchModes.defaultSwipeCamera
++    @AppStorage(CremaTouchModes.rightModeKey) private var rightMode = CremaTouchModes.defaultRightMode
+     @AppStorage(CremaTouchModes.swipeSpeedKey) private var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
++    @AppStorage(CremaTouchModes.invertXKey) private var invertX = CremaTouchModes.defaultInvertX
++    @AppStorage(CremaTouchModes.invertYKey) private var invertY = CremaTouchModes.defaultInvertY
+     @AppStorage(CremaTouchModes.doubleTapCenterKey) private var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
++    @AppStorage(CremaTouchModes.tapConfirmKey) private var tapConfirm = CremaTouchModes.defaultTapConfirm
++    @AppStorage(CremaTouchModes.combosKey) private var combos = CremaTouchModes.defaultCombos
++    @AppStorage(CremaTouchModes.contextKey) private var context = CremaTouchModes.defaultContext
++    /// Only one group is open at a time, so the panel stays short.
++    @State private var openSection: String?
+ 
+     var body: some View {
+         LayoutPanelCard(rows: { rows }, footer: {
+@@ -34,9 +41,39 @@ struct CremaLayoutPanel: View {
+         })
+     }
+ 
+-    @ViewBuilder private var rows: some View {
+-        PanelCaption(text: loc("Tap a stick to click it. Slide across buttons to press them one after another. These settings apply to every game."))
++    private func header(_ id: String, _ title: String, _ icon: String) -> some View {
++        Button {
++            withAnimation(.easeInOut(duration: 0.18)) { openSection = (openSection == id) ? nil : id }
++        } label: {
++            HStack {
++                Label(title, systemImage: icon)
++                    .font(.subheadline.weight(.semibold))
++                    .foregroundColor(.white)
++                Spacer(minLength: 8)
++                Image(systemName: openSection == id ? "chevron.down" : "chevron.right")
++                    .font(.footnote.weight(.semibold))
++                    .foregroundColor(.white.opacity(0.6))
++            }
++            .panelRowStyle()
++            .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++    }
++
++    private func picker<T: Hashable>(_ title: String, selection: Binding<String>, options: [(T, String, String)]) -> some View {
++        VStack(alignment: .leading, spacing: 6) {
++            Text(title)
++                .font(.subheadline.weight(.semibold))
++                .foregroundColor(.white)
++            Picker(title, selection: selection) {
++                ForEach(options.indices, id: \.self) { Text(options[$0].1).tag(options[$0].2) }
++            }
++            .pickerStyle(.segmented)
++        }
++        .panelRowStyle()
++    }
+ 
++    @ViewBuilder private var rows: some View {
+         Button(action: onEditElements) {
+             HStack {
+                 Label("Edit individual controls", systemImage: "hand.draw")
+@@ -52,51 +89,76 @@ struct CremaLayoutPanel: View {
+         }
+         .buttonStyle(.plain)
+ 
+-        PanelSliderRow(loc("Control size"), leadingIcon: "minus.magnifyingglass", trailingIcon: "plus.magnifyingglass",
+-                       value: $scale,
+-                       range: ControllerLayoutSettings.minScale...ControllerLayoutSettings.maxScale)
+-
+-        PanelSliderRow("Opacity", leadingIcon: "circle.lefthalf.filled", trailingIcon: "circle.fill",
+-                       value: $opacity, range: 0.2...1.0)
+-
+-        PanelSliderRow(loc("Spacing between the two sides"),
+-                       leadingIcon: "arrow.right.and.line.vertical.and.arrow.left",
+-                       trailingIcon: "arrow.left.and.line.vertical.and.arrow.right",
+-                       value: $stickSpacing,
+-                       range: ControllerLayoutSettings.minStickSpacing...ControllerLayoutSettings.maxStickSpacing,
+-                       step: ControllerLayoutSettings.stickSpacingStep,
+-                       spokenValue: ControllerLayoutSettings.stickSpacingLabel(stickSpacing))
+-
+-        if ControllerLayoutSettings.supportsShoulderOffset {
+-            PanelSliderRow(loc("Shoulder button height"), title: loc("L/R"), leadingIcon: "arrow.up.and.down",
+-                           value: $shoulderOffset,
+-                           range: ControllerLayoutSettings.minShoulderOffset...ControllerLayoutSettings.maxShoulderOffset,
+-                           step: ControllerLayoutSettings.shoulderOffsetStep,
+-                           spokenValue: ControllerLayoutSettings.shoulderOffsetLabel(shoulderOffset))
++        header("layout", loc("Size and position"), "arrow.up.left.and.arrow.down.right")
++        if openSection == "layout" {
++            PanelSliderRow(loc("Control size"), leadingIcon: "minus.magnifyingglass", trailingIcon: "plus.magnifyingglass",
++                           value: $scale,
++                           range: ControllerLayoutSettings.minScale...ControllerLayoutSettings.maxScale)
++
++            PanelSliderRow("Opacity", leadingIcon: "circle.lefthalf.filled", trailingIcon: "circle.fill",
++                           value: $opacity, range: 0.2...1.0)
++
++            PanelSliderRow(loc("Spacing between the two sides"),
++                           leadingIcon: "arrow.right.and.line.vertical.and.arrow.left",
++                           trailingIcon: "arrow.left.and.line.vertical.and.arrow.right",
++                           value: $stickSpacing,
++                           range: ControllerLayoutSettings.minStickSpacing...ControllerLayoutSettings.maxStickSpacing,
++                           step: ControllerLayoutSettings.stickSpacingStep,
++                           spokenValue: ControllerLayoutSettings.stickSpacingLabel(stickSpacing))
++
++            if ControllerLayoutSettings.supportsShoulderOffset {
++                PanelSliderRow(loc("Shoulder button height"), title: loc("L/R"), leadingIcon: "arrow.up.and.down",
++                               value: $shoulderOffset,
++                               range: ControllerLayoutSettings.minShoulderOffset...ControllerLayoutSettings.maxShoulderOffset,
++                               step: ControllerLayoutSettings.shoulderOffsetStep,
++                               spokenValue: ControllerLayoutSettings.shoulderOffsetLabel(shoulderOffset))
++            }
+         }
+ 
+-        PanelSliderRow(loc("Stick deadzone"), title: loc("Deadzone"),
+-                       value: $deadzone,
+-                       range: ControllerLayoutSettings.minDeadzone...ControllerLayoutSettings.maxDeadzone,
+-                       spokenValue: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded())) percent",
+-                       readout: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded()))%")
++        header("movement", loc("Movement"), "figure.walk")
++        if openSection == "movement" {
++            PanelToggle(title: loc("Floating left stick"), isOn: $floatingStick)
++            PanelSliderRow(loc("Stick deadzone"), title: loc("Deadzone"),
++                           value: $deadzone,
++                           range: ControllerLayoutSettings.minDeadzone...ControllerLayoutSettings.maxDeadzone,
++                           spokenValue: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded())) percent",
++                           readout: deadzone <= 0.0005 ? "off" : "\(Int((deadzone * 100).rounded()))%")
++        }
+ 
+-        if UIDevice.current.userInterfaceIdiom == .phone {
+-            PanelToggle(title: loc("Haptic feedback"), isOn: $haptics)
++        header("camera", loc("Camera"), "camera.viewfinder")
++        if openSection == "camera" {
++            PanelCaption(text: loc("Swipe turns the camera as you drag. Swipe and hold keeps turning while your finger stays away from where it landed, with nothing drawn on screen. Floating stick draws a stick under your thumb."), prominent: false)
++            picker(loc("Right side"), selection: $rightMode,
++                   options: CremaRightMode.allCases.map { ($0, $0.title, $0.rawValue) })
++            if rightMode == CremaRightMode.swipe.rawValue || rightMode == CremaRightMode.hold.rawValue {
++                PanelSliderRow(loc("Camera swipe speed"), title: loc("Speed"), leadingIcon: "tortoise", trailingIcon: "hare",
++                               value: $swipeSpeed,
++                               range: CremaTouchModes.minSwipeSpeed...CremaTouchModes.maxSwipeSpeed,
++                               spokenValue: String(format: "%.1f times", swipeSpeed),
++                               readout: String(format: "%.1fx", swipeSpeed))
++            }
++            if rightMode != CremaRightMode.fixed.rawValue {
++                PanelToggle(title: loc("Reverse left and right"), isOn: $invertX)
++                PanelToggle(title: loc("Reverse up and down"), isOn: $invertY)
++                PanelToggle(title: loc("Double tap to centre the camera"), isOn: $doubleTapCenter)
++            }
+         }
+ 
+-        PanelToggle(title: loc("Hide on-screen controls when a controller is connected"), isOn: $autoHide)
+-
+-        PanelCaption(text: loc("Phone touch style: the left stick appears under your thumb, and you swipe the right side of the screen to turn the camera."))
+-        PanelToggle(title: loc("Floating left stick"), isOn: $floatingStick)
+-        PanelToggle(title: loc("Swipe the right side to turn the camera"), isOn: $swipeCamera)
+-        if swipeCamera {
+-            PanelSliderRow(loc("Camera swipe speed"), title: loc("Speed"), leadingIcon: "tortoise", trailingIcon: "hare",
+-                           value: $swipeSpeed,
+-                           range: CremaTouchModes.minSwipeSpeed...CremaTouchModes.maxSwipeSpeed,
+-                           spokenValue: String(format: "%.1f times", swipeSpeed),
+-                           readout: String(format: "%.1fx", swipeSpeed))
+-            PanelToggle(title: loc("Double tap to centre the camera"), isOn: $doubleTapCenter)
++        header("buttons", loc("Buttons and taps"), "hand.tap")
++        if openSection == "buttons" {
++            PanelToggle(title: loc("One-touch combat moves"), isOn: $combos)
++            PanelToggle(title: loc("Show what is equipped on the buttons"), isOn: $context)
++            picker(loc("Tap the screen to press A"), selection: $tapConfirm,
++                   options: CremaTapConfirm.allCases.map { ($0, $0.title, $0.rawValue) })
++            PanelCaption(text: loc("For dialogs and \"press any button\" screens. Middle strip leaves the sides free for moving and aiming. Anywhere turns off double tap to centre."), prominent: false)
++        }
++
++        header("feedback", loc("Feedback and hiding"), "iphone.radiowaves.left.and.right")
++        if openSection == "feedback" {
++            if UIDevice.current.userInterfaceIdiom == .phone {
++                PanelToggle(title: loc("Haptic feedback"), isOn: $haptics)
++            }
++            PanelToggle(title: loc("Hide on-screen controls when a controller is connected"), isOn: $autoHide)
+         }
+     }
+ 
+@@ -107,8 +169,13 @@ struct CremaLayoutPanel: View {
+         deadzone = ControllerLayoutSettings.defaultDeadzone
+         CremaTouchModes.reset()
+         floatingStick = CremaTouchModes.defaultFloatingStick
+-        swipeCamera = CremaTouchModes.defaultSwipeCamera
++        rightMode = CremaTouchModes.defaultRightMode
+         swipeSpeed = CremaTouchModes.defaultSwipeSpeed
++        invertX = CremaTouchModes.defaultInvertX
++        invertY = CremaTouchModes.defaultInvertY
+         doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
++        tapConfirm = CremaTouchModes.defaultTapConfirm
++        combos = CremaTouchModes.defaultCombos
++        context = CremaTouchModes.defaultContext
+     }
+ }
+diff --git a/src/ios/App/Crema/CremaPad.swift b/src/ios/App/Crema/CremaPad.swift
+index 1007250..b96f26c 100644
+--- a/src/ios/App/Crema/CremaPad.swift
++++ b/src/ios/App/Crema/CremaPad.swift
+@@ -56,9 +56,14 @@ struct CremaPad: View {
+     @AppStorage(ControllerLayoutSettings.hapticsKey) private var haptics = ControllerLayoutSettings.defaultHaptics
+     @AppStorage(ControllerLayoutSettings.deadzoneKey) private var deadzone = ControllerLayoutSettings.defaultDeadzone
+     @AppStorage(CremaTouchModes.floatingStickKey) private var floatingStick = CremaTouchModes.defaultFloatingStick
+-    @AppStorage(CremaTouchModes.swipeCameraKey) private var swipeCamera = CremaTouchModes.defaultSwipeCamera
++    @AppStorage(CremaTouchModes.rightModeKey) private var rightMode = CremaTouchModes.defaultRightMode
+     @AppStorage(CremaTouchModes.swipeSpeedKey) private var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
++    @AppStorage(CremaTouchModes.invertXKey) private var invertX = CremaTouchModes.defaultInvertX
++    @AppStorage(CremaTouchModes.invertYKey) private var invertY = CremaTouchModes.defaultInvertY
+     @AppStorage(CremaTouchModes.doubleTapCenterKey) private var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
++    @AppStorage(CremaTouchModes.tapConfirmKey) private var tapConfirm = CremaTouchModes.defaultTapConfirm
++    @AppStorage(CremaTouchModes.combosKey) private var combos = CremaTouchModes.defaultCombos
++    @AppStorage(CremaTouchModes.contextKey) private var context = CremaTouchModes.defaultContext
+ 
+     var body: some View {
+         CremaRepresentable(
+@@ -67,8 +72,10 @@ struct CremaPad: View {
+                 shoulderOffset: ControllerLayoutSettings.effectiveShoulderOffset(shoulderOffset),
+                 deadzone: deadzone,
+                 elements: CremaElementOverrides(json: elementsJSON) ?? CremaElementOverrides(),
+-                touch: CremaTouchOptions(floatingStick: floatingStick, swipeCamera: swipeCamera,
+-                                         swipeSpeed: swipeSpeed, doubleTapCenter: doubleTapCenter)),
++                touch: CremaTouchModes.options(floatingStick: floatingStick, rightMode: rightMode,
++                                               swipeSpeed: swipeSpeed, invertX: invertX, invertY: invertY,
++                                               doubleTapCenter: doubleTapCenter, tapConfirm: tapConfirm,
++                                               combos: combos, context: context)),
+             opacity: opacity, haptics: haptics, enabled: enabled, topInset: topInset,
+             touchscreenFrame: screens.gamepad,
+             editing: editing, selection: selection, elementsJSON: $elementsJSON)
+diff --git a/src/ios/App/Crema/CremaSurfaceView.swift b/src/ios/App/Crema/CremaSurfaceView.swift
+index cfe3d5f..e8bffbe 100644
+--- a/src/ios/App/Crema/CremaSurfaceView.swift
++++ b/src/ios/App/Crema/CremaSurfaceView.swift
+@@ -15,7 +15,13 @@ import UIKit
+ /// together, and a finger that slides from one button to the next presses the next one.
+ @MainActor
+ final class CremaSurfaceView: UIView {
+-    var settings = CremaSettings() { didSet { if oldValue != settings { setNeedsLayout() } } }
++    var settings = CremaSettings() {
++        didSet {
++            guard oldValue != settings else { return }
++            if oldValue.touch.context != settings.touch.context { startContextTimer() }
++            setNeedsLayout()
++        }
++    }
+     var topInset: CGFloat = 0 { didSet { if oldValue != topInset { setNeedsLayout() } } }
+     var padOpacity: CGFloat = 0.85 { didSet { content.opacity = Float(padOpacity) } }
+     var hapticsEnabled = true
+@@ -55,8 +61,12 @@ final class CremaSurfaceView: UIView {
+         case stick(side: CremaSide, began: TimeInterval, travel: CGFloat)
+         case keys(Set<CremaKey>)
+         case screen
+-        /// Left-side stick that appears where the thumb landed.
+-        case floatStick(origin: CGPoint)
++        /// A stick that appears where the thumb landed.
++        case floatStick(side: CremaSide, origin: CGPoint, began: TimeInterval, travel: CGFloat)
++        /// A touch on screen that is only waiting to be a tap.
++        case tap(start: CGPoint, began: TimeInterval, travel: CGFloat)
++        /// One of the one-touch combat buttons.
++        case combo
+         /// Right-side camera swipe. `last` is the previous position, for working out how far the finger moved.
+         case swipe(start: CGPoint, last: CGPoint, began: TimeInterval, travel: CGFloat)
+     }
+@@ -64,14 +74,42 @@ final class CremaSurfaceView: UIView {
+     private var swipeAxis = CGPoint.zero
+     private var swipeLink: CADisplayLink?
+     private var lastTap: (time: TimeInterval, point: CGPoint)?
+-    private let floatBase = CAShapeLayer()
+-    private let floatKnob = CAShapeLayer()
++    private var floatLayers: [CremaSide: (base: CAShapeLayer, knob: CAShapeLayer)] = [:]
++    private var comboHeld: Set<CremaKey> = []
++    private var comboRunning = false
++    private var comboToken = UUID()
++    private var comboLayers: [CremaCombo: CAShapeLayer] = [:]
+ 
+     private var floatingOn: Bool { settings.touch.floatingStick }
+-    private var swipeOn: Bool { settings.touch.swipeCamera }
++
++    private var contextState: WindWakerState?
++    private var contextTimer: Timer?
++
++    private func startContextTimer() {
++        contextTimer?.invalidate()
++        contextTimer = nil
++        guard settings.touch.context, window != nil else { return }
++        contextTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { [weak self] _ in
++            MainActor.assumeIsolated { self?.refreshContext() }
++        }
++        refreshContext()
++    }
++
++    private func refreshContext() {
++        let next = settings.touch.context ? WindWakerState.read() : nil
++        guard next != contextState else { return }
++        contextState = next
++        rebuild()
++    }
++
++    /// The combat buttons only appear once Link has a sword. Unknown state shows them.
++    private var combosShown: Bool {
++        guard settings.touch.context, !isEditing, let state = contextState else { return true }
++        return state.hasSword
++    }
+ 
+     private func hidesRing(_ side: CremaSide) -> Bool {
+-        side == .left ? floatingOn : swipeOn
++        side == .left ? floatingOn : settings.touch.rightMode != .fixed
+     }
+ 
+     private var layout = CremaLayout()
+@@ -99,19 +137,25 @@ final class CremaSurfaceView: UIView {
+         content.opacity = Float(padOpacity)
+         layer.addSublayer(content)
+         layer.addSublayer(editOverlay)
+-        for shape in [floatBase, floatKnob] {
+-            shape.isHidden = true
+-            layer.addSublayer(shape)
++        for side in [CremaSide.left, .right] {
++            let base = CAShapeLayer()
++            let knob = CAShapeLayer()
++            base.fillColor = UIColor.black.withAlphaComponent(0.22).cgColor
++            base.strokeColor = UIColor.white.withAlphaComponent(0.3).cgColor
++            base.lineWidth = 1
++            knob.fillColor = Self.knobFill
++            for shape in [base, knob] {
++                shape.isHidden = true
++                layer.addSublayer(shape)
++            }
++            floatLayers[side] = (base, knob)
+         }
+-        floatBase.fillColor = UIColor.black.withAlphaComponent(0.22).cgColor
+-        floatBase.strokeColor = UIColor.white.withAlphaComponent(0.3).cgColor
+-        floatBase.lineWidth = 1
+-        floatKnob.fillColor = Self.knobFill
+     }
+ 
+     override func didMoveToWindow() {
+         super.didMoveToWindow()
+         if window == nil { stopSwipeLink() }
++        startContextTimer()
+     }
+ 
+     @available(*, unavailable)
+@@ -162,12 +206,15 @@ final class CremaSurfaceView: UIView {
+         }
+ 
+         addCross(layout.dpad, u: u * layout.dpad.scale)
++        buildCombos(u: u)
+ 
+         for button in layout.faceButtons {
+             addKey(button.key, path: CGPath(ellipseIn: circleRect(button.centre, button.radius), transform: nil),
+                    glyph: button.key.label, glyphSize: button.radius * 0.6 / 0.58, glyphAt: button.centre)
+         }
+ 
++        addContextCaptions(u: u)
++
+         let marks: [CremaKey: String] = [.minus: "\u{2212}", .plus: "+"]
+         for pill in layout.pills {
+             let factor = pill.frame.height / (pill.isRound ? u : 0.95 * u)
+@@ -182,6 +229,43 @@ final class CremaSurfaceView: UIView {
+         refreshEditOverlay()
+     }
+ 
++    /// Small names next to the buttons for what Link has equipped. Nothing is drawn until the game answers.
++    private func addContextCaptions(u: CGFloat) {
++        guard settings.touch.context, !isEditing, let state = contextState else { return }
++        let size = max(u * 0.22, 9)
++        func caption(_ text: String?, at point: CGPoint) {
++            guard let text, !text.isEmpty else { return }
++            let layer = CATextLayer()
++            layer.string = text
++            layer.font = Self.glyphFont(size)
++            layer.fontSize = size
++            layer.foregroundColor = UIColor.white.withAlphaComponent(0.85).cgColor
++            layer.alignmentMode = .center
++            layer.contentsScale = traitCollection.displayScale
++            layer.frame = CGRect(x: point.x - size * 4, y: point.y - size * 0.65, width: size * 8, height: size * 1.3)
++            content.addSublayer(layer)
++        }
++        for button in layout.faceButtons {
++            guard let arm = layout.face.arms.first(where: { $0.key == button.key }) else { continue }
++            let distance = button.radius + size * 1.1
++            let at = CGPoint(x: button.centre.x + cos(arm.angle) * distance, y: button.centre.y + sin(arm.angle) * distance)
++            switch button.key {
++            case .x: caption(state.label(forButton: 0), at: at)
++            case .y: caption(state.label(forButton: 1), at: at)
++            case .b: caption(state.hasSword ? loc("Sword") : nil, at: at)
++            default: break
++            }
++        }
++        for pill in layout.pills {
++            let below = CGPoint(x: pill.frame.midX, y: pill.frame.maxY + size * 0.9)
++            switch pill.key {
++            case .r: caption(state.label(forButton: 2), at: below)
++            case .zr: caption(state.hasShield ? loc("Shield") : loc("Crouch"), at: below)
++            default: break
++            }
++        }
++    }
++
+     /// Dashed outlines around every control while editing, with the selected one picked out.
+     private func refreshEditOverlay() {
+         CATransaction.begin()
+@@ -279,6 +363,58 @@ final class CremaSurfaceView: UIView {
+         return layer
+     }
+ 
++    /// The combat buttons, placed by the layout so the editor can move them.
++    private func buildCombos(u: CGFloat) {
++        comboLayers.removeAll()
++        guard combosShown else { return }
++        for spot in layout.combos {
++            let button = shape(CGPath(ellipseIn: circleRect(spot.centre, spot.radius), transform: nil))
++            content.addSublayer(button)
++            addGlyph(spot.combo.glyph, size: spot.radius * 0.52, at: spot.centre)
++            comboLayers[spot.combo] = button
++        }
++    }
++
++    private func comboAt(_ point: CGPoint) -> CremaCombo? {
++        guard combosShown else { return nil }
++        return layout.combos.first { hypot(point.x - $0.centre.x, point.y - $0.centre.y) <= $0.radius * 1.2 }?.combo
++    }
++
++    private func flash(_ combo: CremaCombo, _ on: Bool) {
++        CATransaction.begin()
++        CATransaction.setDisableActions(true)
++        comboLayers[combo]?.fillColor = on ? Self.heldFill : Self.restFill
++        CATransaction.commit()
++    }
++
++    private func runCombo(_ combo: CremaCombo) {
++        guard !comboRunning else { return }
++        comboRunning = true
++        let token = UUID()
++        comboToken = token
++        if hapticsEnabled { impact.impactOccurred(intensity: 0.8) }
++        flash(combo, true)
++        Task { [weak self] in
++            var usedStick = false
++            for step in combo.steps {
++                guard let self, self.comboToken == token else { return }
++                self.comboHeld = step.keys
++                if step.stick != .zero {
++                    usedStick = true
++                    CremaOutput.shared.setStick(.left, axis: step.stick)
++                }
++                self.settle()
++                try? await Task.sleep(nanoseconds: UInt64(step.milliseconds) * 1_000_000)
++            }
++            guard let self, self.comboToken == token else { return }
++            self.comboHeld = []
++            if usedStick { CremaOutput.shared.setStick(.left, axis: .zero) }
++            self.comboRunning = false
++            self.settle()
++            self.flash(combo, false)
++        }
++    }
++
+     private func addKey(_ key: CremaKey, path: CGPath, glyph: String, glyphSize: CGFloat, glyphAt: CGPoint) {
+         let button = shape(path)
+         content.addSublayer(button)
+@@ -355,15 +491,19 @@ final class CremaSurfaceView: UIView {
+         if isEditing { return self }
+         if layout.ring(at: point) != nil || !layout.keys(at: point).isEmpty { return self }
+         if touchscreenLocal?.contains(point) == true { return self }
+-        if touchRegion(at: point) != nil { return self }
++        if comboAt(point) != nil || touchRegion(at: point) != nil { return self }
+         return nil
+     }
+ 
++    private enum Region { case left, right, center }
++
+     /// Which phone-style region a point falls in. The strip under the status bar stays free for the top bar's gestures.
+-    private func touchRegion(at point: CGPoint) -> CremaSide? {
+-        guard floatingOn || swipeOn, point.y > topInset + layout.unit * 0.8 else { return nil }
+-        if point.x < bounds.midX { return floatingOn ? .left : nil }
+-        return swipeOn ? .right : nil
++    private func touchRegion(at point: CGPoint) -> Region? {
++        let t = settings.touch
++        guard point.y > topInset + layout.unit * 0.8 else { return nil }
++        if t.tapConfirm == .center, abs(point.x - bounds.midX) <= bounds.width * 0.15 { return .center }
++        if point.x < bounds.midX { return (floatingOn || t.tapConfirm == .anywhere) ? .left : nil }
++        return (t.rightMode != .fixed || t.tapConfirm == .anywhere) ? .right : nil
+     }
+ 
+     // MARK: Touches
+@@ -461,47 +601,84 @@ final class CremaSurfaceView: UIView {
+             claims[touch] = .keys(keys)
+             return
+         }
++        if let combo = comboAt(p) {
++            claims[touch] = .combo
++            runCombo(combo)
++            return
++        }
+         if touchscreenLocal?.contains(p) == true, !claims.values.contains(where: { if case .screen = $0 { return true } else { return false } }) {
+             claims[touch] = .screen
+             sendTouchscreen(p)
+             return
+         }
++        beginRegion(touch, at: p)
++    }
++
++    private func beginRegion(_ touch: UITouch, at p: CGPoint) {
++        func has(_ test: (Claim) -> Bool) -> Bool { claims.values.contains(where: test) }
++        func floating(_ side: CremaSide) -> Bool { has { if case .floatStick(let s, _, _, _) = $0 { return s == side } else { return false } } }
++        let t = settings.touch
+         switch touchRegion(at: p) {
+-        case .left where !claims.values.contains(where: { if case .floatStick = $0 { return true } else { return false } }):
+-            claims[touch] = .floatStick(origin: p)
+-            showFloatingStick(at: p)
+-        case .right where !claims.values.contains(where: { if case .swipe = $0 { return true } else { return false } }):
+-            claims[touch] = .swipe(start: p, last: p, began: touch.timestamp, travel: 0)
+-        default:
++        case .center:
++            claims[touch] = .tap(start: p, began: touch.timestamp, travel: 0)
++        case .left:
++            if floatingOn {
++                guard !floating(.left) else { return }
++                claims[touch] = .floatStick(side: .left, origin: p, began: touch.timestamp, travel: 0)
++                showFloatingStick(.left, at: p)
++            } else {
++                claims[touch] = .tap(start: p, began: touch.timestamp, travel: 0)
++            }
++        case .right:
++            switch t.rightMode {
++            case .swipe:
++                guard !has({ if case .swipe = $0 { return true } else { return false } }) else { return }
++                claims[touch] = .swipe(start: p, last: p, began: touch.timestamp, travel: 0)
++            case .floating, .hold:
++                guard !floating(.right) else { return }
++                claims[touch] = .floatStick(side: .right, origin: p, began: touch.timestamp, travel: 0)
++                if t.rightMode == .floating { showFloatingStick(.right, at: p) }
++            case .fixed:
++                claims[touch] = .tap(start: p, began: touch.timestamp, travel: 0)
++            }
++        case nil:
+             break
+         }
+     }
+ 
+-    private var floatRadius: CGFloat {
+-        layout.rings.first(where: { $0.side == .left })?.radius ?? layout.unit * 2
++    private func floatRadius(_ side: CremaSide) -> CGFloat {
++        let ring = layout.rings.first(where: { $0.side == side })?.radius ?? layout.unit * 2
++        // Swipe and hold needs a short reach, since nothing is drawn: faster settings shorten it further.
++        if side == .right, settings.touch.rightMode == .hold {
++            return max(ring * 0.45 / CGFloat(max(settings.touch.swipeSpeed, 0.4)), layout.unit * 0.35)
++        }
++        return ring
+     }
+ 
+-    private func showFloatingStick(at p: CGPoint) {
+-        let r = floatRadius
++    private func showFloatingStick(_ side: CremaSide, at p: CGPoint) {
++        guard let pair = floatLayers[side] else { return }
++        let r = floatRadius(side)
+         CATransaction.begin()
+         CATransaction.setDisableActions(true)
+-        floatBase.path = CGPath(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2), transform: nil)
++        pair.base.path = CGPath(ellipseIn: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2), transform: nil)
+         let k = r * 0.42
+-        floatKnob.path = CGPath(ellipseIn: CGRect(x: -k, y: -k, width: k * 2, height: k * 2), transform: nil)
+-        floatKnob.position = p
+-        floatBase.isHidden = false
+-        floatKnob.isHidden = false
+-        floatBase.opacity = Float(padOpacity)
+-        floatKnob.opacity = Float(padOpacity)
++        pair.knob.path = CGPath(ellipseIn: CGRect(x: -k, y: -k, width: k * 2, height: k * 2), transform: nil)
++        pair.knob.position = p
++        for shape in [pair.base, pair.knob] {
++            shape.isHidden = false
++            shape.opacity = Float(padOpacity)
++        }
+         CATransaction.commit()
+         if hapticsEnabled { impact.impactOccurred(intensity: 0.4) }
+     }
+ 
+-    private func hideFloatingStick() {
++    private func hideFloatingStick(_ side: CremaSide? = nil) {
+         CATransaction.begin()
+         CATransaction.setDisableActions(true)
+-        floatBase.isHidden = true
+-        floatKnob.isHidden = true
++        for (key, pair) in floatLayers where side == nil || side == key {
++            pair.base.isHidden = true
++            pair.knob.isHidden = true
++        }
+         CATransaction.commit()
+     }
+ 
+@@ -534,12 +711,33 @@ final class CremaSurfaceView: UIView {
+ 
+     private func addSwipe(_ delta: CGPoint) {
+         guard layout.unit > 0 else { return }
+-        let gain = CGFloat(settings.touch.swipeSpeed) / (layout.unit * 0.6)
++        let t = settings.touch
++        let gain = CGFloat(t.swipeSpeed) / (layout.unit * 0.6)
+         func clamp(_ v: CGFloat) -> CGFloat { min(max(v, -1), 1) }
+-        swipeAxis = CGPoint(x: clamp(swipeAxis.x + delta.x * gain), y: clamp(swipeAxis.y + delta.y * gain))
++        // Finger right turns the camera right and finger down looks down (stick y points up).
++        let dx = delta.x * gain * (t.invertX ? -1 : 1)
++        let dy = -delta.y * gain * (t.invertY ? -1 : 1)
++        swipeAxis = CGPoint(x: clamp(swipeAxis.x + dx), y: clamp(swipeAxis.y + dy))
+         startSwipeLink()
+     }
+ 
++    /// A quick tap: A in the tap modes, or half of a double tap that centres the camera.
++    private func registerTap(at start: CGPoint, time: TimeInterval, region: Region) {
++        let t = settings.touch
++        if t.tapConfirm == .anywhere || (region == .center && t.tapConfirm != .off) {
++            pulse(.a)
++            return
++        }
++        guard region == .right, t.doubleTapCenter else { lastTap = nil; return }
++        if let previous = lastTap, time - previous.time < 0.35,
++           hypot(start.x - previous.point.x, start.y - previous.point.y) < layout.unit * 2 {
++            lastTap = nil
++            pulse(.zl)
++        } else {
++            lastTap = (time, start)
++        }
++    }
++
+     private func move(_ touch: UITouch) {
+         guard let claim = claims[touch] else { return }
+         let p = touch.location(in: self)
+@@ -555,16 +753,24 @@ final class CremaSurfaceView: UIView {
+             claims[touch] = .keys(layout.keys(at: p))
+         case .screen:
+             sendTouchscreen(p)
+-        case .floatStick(let origin):
+-            let r = floatRadius
++        case .floatStick(let side, let origin, let began, let travel):
++            let r = floatRadius(side)
+             let offset = CGPoint(x: p.x - origin.x, y: p.y - origin.y)
+             let inside = CremaStickMath.knob(offset: offset, radius: r)
+             CATransaction.begin()
+             CATransaction.setDisableActions(true)
+-            floatKnob.position = CGPoint(x: origin.x + inside.x, y: origin.y + inside.y)
++            floatLayers[side]?.knob.position = CGPoint(x: origin.x + inside.x, y: origin.y + inside.y)
+             CATransaction.commit()
+-            CremaOutput.shared.setStick(.left, axis: CremaStickMath.axis(offset: offset, radius: r,
+-                                                                         deadzone: settings.deadzone))
++            var axis = CremaStickMath.axis(offset: offset, radius: r, deadzone: settings.deadzone)
++            if side == .right {
++                axis = CGPoint(x: axis.x * (settings.touch.invertX ? -1 : 1), y: axis.y * (settings.touch.invertY ? -1 : 1))
++            }
++            claims[touch] = .floatStick(side: side, origin: origin, began: began, travel: max(travel, hypot(offset.x, offset.y)))
++            CremaOutput.shared.setStick(side, axis: axis)
++        case .tap(let start, let began, let travel):
++            claims[touch] = .tap(start: start, began: began, travel: max(travel, hypot(p.x - start.x, p.y - start.y)))
++        case .combo:
++            break
+         case .swipe(let start, let last, let began, let travel):
+             addSwipe(CGPoint(x: p.x - last.x, y: p.y - last.y))
+             claims[touch] = .swipe(start: start, last: p, began: began, travel: max(travel, hypot(p.x - start.x, p.y - start.y)))
+@@ -585,18 +791,23 @@ final class CremaSurfaceView: UIView {
+             break
+         case .screen:
+             CremaOutput.shared.setTouchscreen(nil)
+-        case .floatStick:
+-            hideFloatingStick()
+-            CremaOutput.shared.setStick(.left, axis: .zero)
++        case .floatStick(let side, let origin, let began, let travel):
++            hideFloatingStick(side)
++            CremaOutput.shared.setStick(side, axis: .zero)
++            if !cancelled, touch.timestamp - began < 0.25, travel < layout.unit * 0.4 {
++                registerTap(at: origin, time: touch.timestamp, region: side == .right ? .right : .left)
++            }
++        case .tap(let start, let began, let travel):
++            if !cancelled, touch.timestamp - began < 0.25, travel < layout.unit * 0.4 {
++                registerTap(at: start, time: touch.timestamp, region: .center)
++            }
++        case .combo:
++            break
+         case .swipe(let start, _, let began, let travel):
+-            guard !cancelled, settings.touch.doubleTapCenter, touch.timestamp - began < 0.25,
+-                  travel < layout.unit * 0.4 else { lastTap = nil; return }
+-            if let previous = lastTap, touch.timestamp - previous.time < 0.35,
+-               hypot(start.x - previous.point.x, start.y - previous.point.y) < layout.unit * 2 {
+-                lastTap = nil
+-                pulse(.zl)
++            if !cancelled, touch.timestamp - began < 0.25, travel < layout.unit * 0.4 {
++                registerTap(at: start, time: touch.timestamp, region: .right)
+             } else {
+-                lastTap = (touch.timestamp, start)
++                lastTap = nil
+             }
+         }
+     }
+@@ -622,14 +833,14 @@ final class CremaSurfaceView: UIView {
+ 
+     /// Works out which keys should be down from every finger and sends only what changed.
+     private func settle() {
+-        var wanted = pulsing
++        var wanted = pulsing.union(comboHeld)
+         for case .keys(let keys) in claims.values { wanted.formUnion(keys) }
+         let released = held.subtracting(wanted)
+         let pressed = wanted.subtracting(held)
+         guard !released.isEmpty || !pressed.isEmpty else { return }
+         for key in released { CremaOutput.shared.setKey(key, pressed: false) }
+         for key in pressed { CremaOutput.shared.setKey(key, pressed: true) }
+-        if !pressed.isEmpty, hapticsEnabled {
++        if !pressed.isEmpty, hapticsEnabled, !comboRunning {
+             impact.impactOccurred(intensity: 0.7)
+         }
+         held = wanted
+@@ -643,6 +854,9 @@ final class CremaSurfaceView: UIView {
+         held.removeAll()
+         hideFloatingStick()
+         stopSwipeLink()
++        comboToken = UUID()
++        comboHeld = []
++        comboRunning = false
+         lastTap = nil
+         for side in [CremaSide.left, .right] { moveKnob(side, to: .zero) }
+         CremaOutput.shared.releaseAll()
+diff --git a/src/ios/App/Crema/CremaTouchModes.swift b/src/ios/App/Crema/CremaTouchModes.swift
+index 6b699e3..7b0ef1d 100644
+--- a/src/ios/App/Crema/CremaTouchModes.swift
++++ b/src/ios/App/Crema/CremaTouchModes.swift
+@@ -8,33 +8,122 @@
+ 
+ import Foundation
+ 
+-/// Phone-style touch modes layered on Crema: a left stick that appears under the thumb, a camera
+-/// you swipe, and a double tap that centres it.
++/// What the right side of the screen does with your thumb.
++enum CremaRightMode: String, CaseIterable {
++    case swipe, hold, floating, fixed
++
++    var title: String {
++        switch self {
++        case .swipe: return loc("Swipe")
++        case .hold: return loc("Swipe and hold")
++        case .floating: return loc("Floating stick")
++        case .fixed: return loc("Fixed stick")
++        }
++    }
++}
++
++/// What a quick tap on the screen does.
++enum CremaTapConfirm: String, CaseIterable {
++    case off, center, anywhere
++
++    var title: String {
++        switch self {
++        case .off: return loc("Off")
++        case .center: return loc("Middle strip")
++        case .anywhere: return loc("Anywhere")
++        }
++    }
++}
++
++/// The one-touch moves. Each runs the GamePad button sequence for you.
++enum CremaCombo: CaseIterable {
++    case jumpAttack, verticalSlash, spinAttack, backflip
++
++    var glyph: String {
++        switch self {
++        case .jumpAttack: return "JMP"
++        case .verticalSlash: return "VRT"
++        case .spinAttack: return "SPN"
++        case .backflip: return "FLIP"
++        }
++    }
++
++    struct Step {
++        var keys: Set<CremaKey>
++        var stick: CGPoint = .zero
++        var milliseconds: Int
++    }
++
++    /// ZL is the target button on the GamePad. The stick points are y-up, so (0, -1) is back.
++    var steps: [Step] {
++        switch self {
++        case .jumpAttack:
++            return [Step(keys: [.zl], milliseconds: 90), Step(keys: [.zl, .a], milliseconds: 130), Step(keys: [.zl], milliseconds: 180)]
++        case .verticalSlash:
++            return [Step(keys: [.zl], milliseconds: 90), Step(keys: [.zl, .b], milliseconds: 130), Step(keys: [.zl], milliseconds: 180)]
++        case .spinAttack:
++            return [Step(keys: [.b], milliseconds: 1000)]
++        case .backflip:
++            return [Step(keys: [.zl], milliseconds: 90),
++                    Step(keys: [.zl], stick: CGPoint(x: 0, y: -1), milliseconds: 90),
++                    Step(keys: [.zl, .a], stick: CGPoint(x: 0, y: -1), milliseconds: 140),
++                    Step(keys: [.zl], stick: CGPoint(x: 0, y: -1), milliseconds: 100)]
++        }
++    }
++}
++
++/// Phone-style touch modes layered on Crema.
+ struct CremaTouchOptions: Equatable {
+     var floatingStick = CremaTouchModes.defaultFloatingStick
+-    var swipeCamera = CremaTouchModes.defaultSwipeCamera
++    var rightMode = CremaTouchModes.defaultRightMode
+     var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
++    var invertX = CremaTouchModes.defaultInvertX
++    var invertY = CremaTouchModes.defaultInvertY
+     var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
++    var tapConfirm = CremaTouchModes.defaultTapConfirm
++    var combos = CremaTouchModes.defaultCombos
++    var context = CremaTouchModes.defaultContext
+ }
+ 
+ enum CremaTouchModes {
+     static let floatingStickKey = "windwaker.touch.floatingStick"
+-    static let swipeCameraKey = "windwaker.touch.swipeCamera"
++    static let rightModeKey = "windwaker.touch.rightMode"
+     static let swipeSpeedKey = "windwaker.touch.swipeSpeed"
++    static let invertXKey = "windwaker.touch.invertX"
++    static let invertYKey = "windwaker.touch.invertY"
+     static let doubleTapCenterKey = "windwaker.touch.doubleTapCenter"
++    static let tapConfirmKey = "windwaker.touch.tapConfirm"
++    static let combosKey = "windwaker.touch.combos"
++    static let contextKey = "windwaker.touch.context"
+ 
+     static let defaultFloatingStick = true
+-    static let defaultSwipeCamera = true
++    static let defaultRightMode = CremaRightMode.swipe.rawValue
+     static let defaultSwipeSpeed: Double = 1.0
++    static let defaultInvertX = false
++    static let defaultInvertY = false
+     static let defaultDoubleTapCenter = true
++    static let defaultTapConfirm = CremaTapConfirm.center.rawValue
++    static let defaultCombos = true
++    static let defaultContext = true
+ 
+     static let minSwipeSpeed: Double = 0.4
+     static let maxSwipeSpeed: Double = 2.5
+ 
+-    /// Puts the four options back to how this edition ships them.
++    static func options(floatingStick: Bool, rightMode: String, swipeSpeed: Double, invertX: Bool, invertY: Bool,
++                        doubleTapCenter: Bool, tapConfirm: String, combos: Bool, context: Bool) -> CremaTouchOptions {
++        CremaTouchOptions(floatingStick: floatingStick,
++                          rightMode: CremaRightMode(rawValue: rightMode) ?? .swipe,
++                          swipeSpeed: swipeSpeed, invertX: invertX, invertY: invertY,
++                          doubleTapCenter: doubleTapCenter,
++                          tapConfirm: CremaTapConfirm(rawValue: tapConfirm) ?? .center,
++                          combos: combos, context: context)
++    }
++
++    /// Puts every option back to how this edition ships them.
+     static func reset() {
+         let defaults = UserDefaults.standard
+-        for key in [floatingStickKey, swipeCameraKey, swipeSpeedKey, doubleTapCenterKey] {
++        for key in [floatingStickKey, rightModeKey, swipeSpeedKey, invertXKey, invertYKey,
++                    doubleTapCenterKey, tapConfirmKey, combosKey, contextKey] {
+             defaults.removeObject(forKey: key)
+         }
+     }
+diff --git a/src/ios/App/WindWakerState.swift b/src/ios/App/WindWakerState.swift
+new file mode 100644
+index 0000000..30b216d
+--- /dev/null
++++ b/src/ios/App/WindWakerState.swift
+@@ -0,0 +1,61 @@
++// Reads what the player owns and has equipped out of the running Wind Waker HD (USA).
++//
++// The layout comes from the open source libwwhd project (Ori-Jakob/libwwhd): the live save sits at
++// *(0x101F84DC) + 0x20, with the equipped sword and shield at +0x0E, the X/Y/R assignments at +0x09
++// and the 21 item slots at +0x3C. Only the USA build is read; any other build, or a read that does
++// not look right, gives nil and the controls fall back to their normal look.
++
++import Foundation
++
++struct WindWakerState: Equatable {
++    var sword: UInt8
++    var shield: UInt8
++    var assigned: [UInt8]   // X, Y, R
++    var items: [UInt8]      // 21 slots
++
++    var hasSword: Bool { sword != 0xFF }
++    var hasShield: Bool { shield != 0xFF }
++
++    private static let heapPointerAddress: UInt32 = 0x101F_84DC
++    private static let slotNames = [
++        "Telescope", "Sail", "Wind Waker", "Grapple", "Spoils", "Boomerang", "Deku Leaf",
++        "Tingle", "Picto Box", "Iron Boots", "Armor", "Bait", "Bow", "Bombs",
++        "Bottle", "Bottle", "Bottle", "Bottle", "Delivery", "Hookshot", "Hammer",
++    ]
++    /// Item ids for the case where an assignment holds an id instead of a slot number.
++    private static let idToSlot: [UInt8: Int] = [
++        0x20: 0, 0x78: 1, 0x77: 1, 0x22: 2, 0x25: 3, 0x24: 4, 0x2D: 5, 0x34: 6, 0x21: 7, 0x23: 8, 0x26: 8,
++        0x29: 9, 0x2A: 10, 0x2C: 11, 0x27: 12, 0x35: 12, 0x36: 12, 0x31: 13, 0x30: 18, 0x2F: 19, 0x33: 20,
++    ]
++
++    /// Short name of what X, Y or R (index 0, 1, 2) holds, or nil when empty or unknown.
++    func label(forButton index: Int) -> String? {
++        guard assigned.indices.contains(index) else { return nil }
++        let value = assigned[index]
++        guard value != 0xFF else { return nil }
++        var slot: Int?
++        if value < 21 { slot = Int(value) } else { slot = Self.idToSlot[value] }
++        guard let slot, Self.slotNames.indices.contains(slot), items[slot] != 0xFF else { return nil }
++        return Self.slotNames[slot]
++    }
++
++    private static func read(_ address: UInt32, _ count: Int) -> [UInt8]? {
++        var buffer = [UInt8](repeating: 0, count: count)
++        guard cemu_bridge_read_guest_memory(address, &buffer, UInt32(count)) else { return nil }
++        return buffer
++    }
++
++    /// The current state, or nil when the game is not Wind Waker HD (USA) or is not ready yet.
++    static func read() -> WindWakerState? {
++        guard let pointer = read(heapPointerAddress, 4) else { return nil }
++        let heap = pointer.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
++        guard heap >= 0x1000_0000, heap < 0x5000_0000 else { return nil }
++        let player = heap + 0x20
++        guard let status = read(player, 0x18), let items = read(player + 0x3C, 21) else { return nil }
++        // A save that is not loaded yet reads as all zeros; every real one has some life.
++        let maxLife = (UInt16(status[0]) << 8) | UInt16(status[1])
++        guard maxLife >= 12, maxLife <= 80 else { return nil }
++        return WindWakerState(sword: status[0x0E], shield: status[0x0F],
++                              assigned: Array(status[0x09...0x0B]), items: items)
++    }
++}
+diff --git a/src/ios/Bridge/CemuBridge.h b/src/ios/Bridge/CemuBridge.h
+index ca4fd3e..e6a7084 100644
+--- a/src/ios/Bridge/CemuBridge.h
++++ b/src/ios/Bridge/CemuBridge.h
+@@ -385,6 +385,8 @@ int cemu_bridge_cache_file_import(unsigned long long titleId, const char* path,
+ const char* cemu_bridge_cpu_mode_detail(void);
+ 
+ bool cemu_bridge_is_title_running(void);
++/// Copies `length` bytes (at most 4096) of the running game's memory, big-endian as the game stores them. False when no game is running or the range is not mapped.
++bool cemu_bridge_read_guest_memory(uint32_t address, uint8_t* out, uint32_t length);
+ void cemu_bridge_pause(void);
+ void cemu_bridge_resume(void);
+ void cemu_bridge_shutdown_title(void);
+diff --git a/src/ios/Bridge/CemuBridge.mm b/src/ios/Bridge/CemuBridge.mm
+index b7163dc..ce8349d 100644
+--- a/src/ios/Bridge/CemuBridge.mm
++++ b/src/ios/Bridge/CemuBridge.mm
+@@ -43,6 +43,7 @@
+ #include <malloc/malloc.h>
+ 
+ #include "Cafe/CafeSystem.h"
++#include "Cafe/HW/MMU/MMU.h"
+ #include "Cafe/OS/libs/nn_ac/nn_ac_reachability.h"
+ #include "Cafe/Filesystem/FST/KeyCache.h"
+ #include "Cafe/HW/Latte/Core/Latte.h"
+@@ -4065,6 +4066,17 @@ bool cemu_bridge_is_title_running(void) {
+     return g_titleRunning.load() && CafeSystem::IsTitleRunning() && !IOSSystemImplementation_TitleExited(nullptr);
+ }
+ 
++bool cemu_bridge_read_guest_memory(uint32_t address, uint8_t* out, uint32_t length) {
++    if (!out || length == 0 || length > 4096)
++        return false;
++    if (!cemu_bridge_is_title_running() || memory_base == nullptr)
++        return false;
++    if (!memory_isAddressRangeAccessible(address, length))
++        return false;
++    memcpy(out, memory_base + address, length);
++    return true;
++}
++
+ bool IOSBridge_RecreateRenderSurface() {
+     struct State {
+         std::atomic_bool claimed{false};

@@ -75,12 +75,12 @@ enum CremaCombo: CaseIterable {
 /// Phone-style touch modes layered on Crema.
 struct CremaTouchOptions: Equatable {
     var floatingStick = CremaTouchModes.defaultFloatingStick
-    var rightMode = CremaTouchModes.defaultRightMode
+    var rightMode = CremaRightMode.swipe
     var swipeSpeed = CremaTouchModes.defaultSwipeSpeed
     var invertX = CremaTouchModes.defaultInvertX
     var invertY = CremaTouchModes.defaultInvertY
     var doubleTapCenter = CremaTouchModes.defaultDoubleTapCenter
-    var tapConfirm = CremaTouchModes.defaultTapConfirm
+    var tapConfirm = CremaTapConfirm.center
     var combos = CremaTouchModes.defaultCombos
     var context = CremaTouchModes.defaultContext
 }
